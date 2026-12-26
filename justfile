@@ -5,7 +5,8 @@ commit := `git rev-parse --short HEAD 2>/dev/null || echo none`
 date := `date -u +%Y-%m-%dT%H:%M:%SZ`
 pkg := "msw/internal/buildinfo"
 ldflags := "-s -w -X " + pkg + ".Version=" + version + " -X " + pkg + ".Commit=" + commit + " -X " + pkg + ".Date=" + date
-targets := "linux/amd64 linux/arm64 darwin/amd64 darwin/arm64"
+targets := "linux/amd64 linux/arm64 darwin/arm64"
+bindir := env("BINDIR", home_directory() / "bin")
 
 default:
     @just --list
@@ -13,6 +14,16 @@ default:
 # Build msw for this machine into ./bin
 build:
     CGO_ENABLED=0 go build -trimpath -ldflags '{{ ldflags }}' -o bin/msw ./cmd/msw
+
+# Build and install msw into BINDIR (default ~/bin)
+install: build
+    install -d '{{ bindir }}'
+    install -m 0755 bin/msw '{{ bindir }}/msw'
+    @echo "installed {{ bindir }}/msw"
+
+# Remove msw from BINDIR
+uninstall:
+    rm -f '{{ bindir }}/msw'
 
 # Cross-compile static binaries for all release targets into ./dist
 build-all:
