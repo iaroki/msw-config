@@ -1,0 +1,16 @@
+---
+a: 1
+b: 2
+a: 3
+nested:
+  x: 1
+  x: 2
+  y: { p: 1, p: 2 }
+base: &base
+  k: v
+merged:
+  <<: *base
+  <<: *base
+list:
+  - a: 1
+    a: 2

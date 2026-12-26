@@ -1,0 +1,114 @@
+// Package schema generates the JSON Schema for spec and layer files (yaml-language-server).
+package schema
+
+import (
+	"encoding/json"
+	"reflect"
+
+	"github.com/invopop/jsonschema"
+	orderedmap "github.com/pb33f/ordered-map/v2"
+
+	"msw/internal/spec"
+	"msw/internal/ytree"
+)
+
+func str() *jsonschema.Schema { return &jsonschema.Schema{Type: "string"} }
+
+func strList() *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "array", Items: str()}
+}
+
+func props(kv ...any) *orderedmap.OrderedMap[string, *jsonschema.Schema] {
+	m := orderedmap.New[string, *jsonschema.Schema]()
+	for i := 0; i < len(kv); i += 2 {
+		m.Set(kv[i].(string), kv[i+1].(*jsonschema.Schema))
+	}
+	return m
+}
+
+var whenSchema = &jsonschema.Schema{
+	Type:        "object",
+	Description: "Conditions: keys combine with AND, a list means OR, values are globs, ! negates",
+	Properties: props(
+		"os", condition(), "distro", condition(), "desktop", condition(), "hostname", condition(),
+		"arch", condition(), "codename", condition(), "version", condition(), "user", condition(),
+		"wsl", &jsonschema.Schema{Type: "boolean"},
+	),
+	AdditionalProperties: jsonschema.FalseSchema,
+}
+
+func condition() *jsonschema.Schema {
+	return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), strList()}}
+}
+
+func perDistro() *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "object", Description: "Per-distro name, e.g. { debian: \"7zip\", fedora: \"p7zip-plugins\" }", AdditionalProperties: str(), MinProperties: ptr(uint64(1))}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// whenMarker types the when field added to entries that the loader filters by condition.
+type whenMarker struct{}
+
+func mapper(t reflect.Type) *jsonschema.Schema {
+	switch t {
+	case reflect.TypeFor[whenMarker]():
+		return whenSchema
+	case reflect.TypeFor[ytree.Node]():
+		return &jsonschema.Schema{}
+	case reflect.TypeFor[spec.PkgItem]():
+		full := &jsonschema.Schema{Type: "object", Properties: props(
+			"name", &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), perDistro()}},
+			"version", &jsonschema.Schema{Type: "string", Description: "Exact version or glob; msw converges to it"},
+			"hold", &jsonschema.Schema{Type: "boolean", Description: "Lock the package version"},
+			"repo", str(), "source", &jsonschema.Schema{Type: "string", Description: "https URL of a .deb or .rpm"}, "sha256", str(),
+			"kind", &jsonschema.Schema{Type: "string", Enum: []any{"formula", "cask"}},
+			"branch", str(), "commit", str(), "remote", str(), "args", strList(),
+			"requires", strList(), "when", whenSchema,
+		), Required: []string{"name"}, AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{AnyOf: []*jsonschema.Schema{str(), full, perDistro()}}
+	case reflect.TypeFor[spec.GroupItem]():
+		full := &jsonschema.Schema{Type: "object", Properties: props("name", str(), "requires", strList(), "when", whenSchema), Required: []string{"name"}, AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
+	case reflect.TypeFor[spec.FileEntry]():
+		full := &jsonschema.Schema{Type: "object", Properties: props(
+			"dest", str(), "method", &jsonschema.Schema{Type: "string", Enum: []any{"copy", "symlink", "template"}},
+			"mode", &jsonschema.Schema{Type: "string", Pattern: "^0?[0-7]{3,4}$"}, "owner", str(), "group", str(),
+			"decrypt", &jsonschema.Schema{Type: "string", Enum: []any{"sops", "none"}}, "on_change", str(), "content", str(),
+			"ignore", strList(), "requires", strList(), "when", whenSchema,
+		), Required: []string{"dest"}, AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
+	}
+	return nil
+}
+
+func whenField(t reflect.Type) []reflect.StructField {
+	switch t {
+	case reflect.TypeFor[spec.User](), reflect.TypeFor[spec.Service](), reflect.TypeFor[spec.AptRepo](), reflect.TypeFor[spec.DnfRepo]():
+		return []reflect.StructField{{Name: "When", Type: reflect.TypeFor[whenMarker](), Tag: `json:"when,omitempty"`}}
+	}
+	return nil
+}
+
+// Generate returns the schema document.
+func Generate() ([]byte, error) {
+	r := &jsonschema.Reflector{Mapper: mapper, AdditionalFields: whenField, RequiredFromJSONSchemaTags: true, DoNotReference: true, ExpandedStruct: true}
+	s := r.Reflect(&spec.Spec{})
+	s.ID = "https://msw.local/msw.schema.json"
+	s.Title = "msw spec or layer"
+	p := s.Properties
+	p.Set("kind", &jsonschema.Schema{Type: "string", Enum: []any{"spec", "layer"}})
+	p.Set("version", &jsonschema.Schema{Type: "integer", Const: 1})
+	p.Set("match", whenSchema)
+	p.Set("when", whenSchema)
+	p.Set("include", &jsonschema.Schema{Type: "array", Items: &jsonschema.Schema{OneOf: []*jsonschema.Schema{
+		str(),
+		{Type: "object", Properties: props("path", str(), "when", whenSchema), Required: []string{"path"}, AdditionalProperties: jsonschema.FalseSchema},
+	}}})
+	p.Set("settings", &jsonschema.Schema{Type: "object", Description: "msw settings (removal, packages, brew, apply, state, secrets, skip)"})
+	p.Set("dconf", &jsonschema.Schema{Type: "object", AdditionalProperties: &jsonschema.Schema{Type: "object", AdditionalProperties: &jsonschema.Schema{
+		Description: "GVariant value: a YAML scalar, list (array or tuple) or map (dictionary), or { gvariant: \"...\" } for raw text; the GSettings schema type decides the encoding",
+	}}})
+	s.Required = []string{"kind", "version"}
+	return json.MarshalIndent(s, "", "  ")
+}

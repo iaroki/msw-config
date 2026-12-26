@@ -1,0 +1,10 @@
+---
+empty: []
+empty_spaced: [ ]
+filled: [a, b]
+spaced: [ a, b ]
+nested: [[a], []]
+multi: [
+  a,
+  b
+]

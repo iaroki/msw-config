@@ -1,0 +1,345 @@
+package spec
+
+import (
+	"fmt"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"msw/internal/facts"
+	"msw/internal/ytree"
+)
+
+type Level int
+
+const (
+	Warning Level = iota
+	Error
+)
+
+type Issue struct {
+	Level Level
+	Pos   ytree.Pos
+	Msg   string
+}
+
+func (i Issue) String() string {
+	lv := "warning"
+	if i.Level == Error {
+		lv = "error"
+	}
+	if p := i.Pos.String(); p != "" {
+		return fmt.Sprintf("%s: %s: %s", lv, p, i.Msg)
+	}
+	return lv + ": " + i.Msg
+}
+
+type Issues []Issue
+
+func (is Issues) HasErrors() bool {
+	return slices.ContainsFunc(is, func(i Issue) bool { return i.Level == Error })
+}
+
+func (is Issues) Err() error {
+	var msgs []string
+	for _, i := range is {
+		if i.Level == Error {
+			msgs = append(msgs, i.String())
+		}
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("spec is invalid:\n  %s", strings.Join(msgs, "\n  "))
+}
+
+var (
+	addrRe     = regexp.MustCompile(`^[a-z][a-z.]*:.+$`)
+	selectorRe = regexp.MustCompile(`^[a-z][a-z.]*(:.+)?$`)
+	modeRe     = regexp.MustCompile(`^0?[0-7]{3,4}$`)
+)
+
+// secretFields hold secrets by design; they stay sensitive even in a SOPS file encrypted as a whole.
+var secretFields = [][]string{
+	{"secrets", "*"},
+	{"repos", "apt", "*", "auth", "*"},
+	{"repos", "dnf", "*", "auth", "*"},
+	{"files", "*", "*", "content"},
+}
+
+// sensitiveAllowed lists the only fields that may hold sensitive values; they never reach argv.
+var sensitiveAllowed = append([][]string{{"vars", "*"}}, secretFields...)
+
+var plaintextKeyRe = regexp.MustCompile(`(?i)(password|token|secret)`)
+
+// Validate checks a loaded spec beyond what decoding enforces.
+func Validate(s *Spec, f facts.Facts) Issues {
+	var is Issues
+	add := func(lv Level, pos ytree.Pos, format string, args ...any) {
+		is = append(is, Issue{Level: lv, Pos: pos, Msg: fmt.Sprintf(format, args...)})
+	}
+	// at is the position of a map key or list item in the merged tree.
+	at := func(path ...string) ytree.Pos {
+		parent, last := s.Tree.Lookup(path[:len(path)-1]...), path[len(path)-1]
+		if e := parent.Entry(last); e != nil {
+			return e.KeyPos
+		}
+		if n := parent.Lookup(last); n != nil {
+			return n.Pos
+		}
+		return ytree.Pos{}
+	}
+	for _, w := range s.Warnings {
+		add(Warning, ytree.Pos{}, "%s", w)
+	}
+
+	type section struct {
+		mgr string
+		sec *PkgSection
+	}
+	var sections []section
+	if s.Packages.Brew != nil {
+		sections = append(sections, section{"brew", &s.Packages.Brew.PkgSection})
+	}
+	if s.Packages.Flatpak != nil {
+		sections = append(sections, section{"flatpak", &s.Packages.Flatpak.PkgSection})
+	}
+	if s.Packages.System != nil {
+		sections = append(sections, section{"system", s.Packages.System})
+	}
+	aptActive, dnfActive := f.SystemPM == "apt", strings.HasPrefix(f.SystemPM, "dnf")
+	owner := map[string]string{}
+	for _, sc := range sections {
+		mgr, sec := sc.mgr, sc.sec
+		for _, r := range sec.Remove {
+			if strings.HasPrefix(r, "-") {
+				add(Error, at("packages", mgr, "remove"), "packages.%s: %q is not a package name", mgr, r)
+			}
+		}
+		for _, it := range sec.Install {
+			if strings.HasPrefix(it.Name, "-") {
+				add(Error, it.Pos, "packages.%s: %q is not a package name", mgr, it.Name)
+			}
+			for _, r := range sec.Remove {
+				if ok, _ := path.Match(r, it.Name); ok {
+					add(Error, it.Pos, "packages.%s: %q is in both install and remove", mgr, it.Name)
+				}
+			}
+			if prev, ok := owner[it.Name]; ok && prev != mgr {
+				add(Warning, it.Pos, "%q is installed by both packages.%s and packages.%s", it.Name, prev, mgr)
+			} else {
+				owner[it.Name] = mgr
+			}
+			switch mgr {
+			case "brew":
+				if it.Version != "" {
+					add(Error, it.Pos, "packages.brew: %s: version pinning is not supported by brew; use a versioned formula such as %s@<major>", it.Name, it.Name)
+				}
+				if it.Kind != "" && it.Kind != "formula" && it.Kind != "cask" {
+					add(Error, it.Pos, "packages.brew: %s: kind must be formula or cask", it.Name)
+				}
+			case "flatpak":
+				if it.Version != "" {
+					add(Error, it.Pos, "packages.flatpak: %s: version is not supported; use branch (and optionally commit)", it.Name)
+				}
+			case "system":
+				if it.Source != "" && !strings.HasPrefix(it.Source, "https://") {
+					add(Error, it.Pos, "packages.system: %s: source must be an https URL", it.Name)
+				}
+				if it.Repo != "" {
+					_, apt := s.Repos.Apt[it.Repo]
+					_, dnf := s.Repos.Dnf[it.Repo]
+					switch {
+					case aptActive && !apt:
+						add(Error, it.Pos, "packages.system: %s: repo %q is not declared in repos.apt", it.Name, it.Repo)
+					case dnfActive && !dnf:
+						add(Error, it.Pos, "packages.system: %s: repo %q is not declared in repos.dnf", it.Name, it.Repo)
+					}
+				}
+			}
+			checkRequires(it.Requires, it.Pos, add)
+		}
+	}
+	if fp := s.Packages.Flatpak; fp != nil && fp.Scope != "" && fp.Scope != "system" && fp.Scope != "user" {
+		add(Error, at("packages", "flatpak", "scope"), "packages.flatpak.scope must be \"system\" or \"user\"")
+	}
+
+	// Only the active backend's repos must be complete: facts the other backend uses, such as codename, are empty here.
+	for _, name := range slices.Sorted(maps.Keys(s.Repos.Apt)) {
+		r := s.Repos.Apt[name]
+		if aptActive && r.Source == "" && (r.URIs == "" || r.Suites == "") {
+			add(Error, r.Pos, "repos.apt.%s: set uris and suites, or an inline source", name)
+		}
+		if (r.KeyURL != "" || r.Key != "") && r.KeyFingerprint == "" {
+			add(Warning, r.Pos, "repos.apt.%s: key_fingerprint is missing; the key is not verified", name)
+		}
+		if r.KeyURL != "" && !strings.HasPrefix(r.KeyURL, "https://") {
+			add(Error, r.Pos, "repos.apt.%s: key_url must use https", name)
+		}
+		checkRequires(r.Requires, r.Pos, add)
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.Repos.Dnf)) {
+		r := s.Repos.Dnf[name]
+		if dnfActive && r.Source == "" && r.Baseurl == "" && r.Metalink == "" && r.Mirrorlist == "" {
+			add(Error, r.Pos, "repos.dnf.%s: set baseurl, metalink or mirrorlist, or an inline source", name)
+		}
+		if r.Gpgkey != "" && r.KeyFingerprint == "" {
+			add(Warning, r.Pos, "repos.dnf.%s: key_fingerprint is missing; the key is not verified", name)
+		}
+		checkRequires(r.Requires, r.Pos, add)
+	}
+	for i, c := range s.Repos.Copr {
+		if strings.Count(c, "/") != 1 {
+			add(Error, at("repos", "copr", strconv.Itoa(i)), "repos.copr: %q must be owner/project", c)
+		}
+	}
+
+	seenUsers := map[string]bool{}
+	for _, u := range s.Users {
+		switch {
+		case u.Name == "":
+			add(Error, u.Pos, "users: an entry has no name")
+		case seenUsers[u.Name]:
+			add(Error, u.Pos, "users: %s is listed twice", u.Name)
+		}
+		seenUsers[u.Name] = true
+		if u.Shell != "" && !strings.HasPrefix(u.Shell, "/") {
+			add(Error, u.Pos, "users.%s.shell must be an absolute path", u.Name)
+		}
+		for _, g := range u.Groups {
+			checkRequires(g.Requires, g.Pos, add)
+		}
+		checkRequires(u.Requires, u.Pos, add)
+	}
+
+	dests := map[string]string{}
+	for _, scope := range []struct {
+		name string
+		m    map[string]FileEntry
+	}{{"user", s.Files.User}, {"system", s.Files.System}} {
+		for _, src := range slices.Sorted(maps.Keys(scope.m)) {
+			e := scope.m[src]
+			switch e.Method {
+			case "", "copy", "symlink", "template":
+			default:
+				add(Error, e.Pos, "files.%s.%s: method must be copy, symlink or template", scope.name, src)
+			}
+			if e.Mode != "" && !modeRe.MatchString(e.Mode) {
+				add(Error, e.Pos, "files.%s.%s: mode %q is not an octal file mode", scope.name, src, e.Mode)
+			}
+			if e.Decrypt != "" && e.Decrypt != "sops" && e.Decrypt != "none" {
+				add(Error, e.Pos, "files.%s.%s: decrypt must be \"sops\" or \"none\"", scope.name, src)
+			}
+			if scope.name == "system" && !strings.HasPrefix(e.Dest, "/") {
+				add(Error, e.Pos, "files.system.%s: dest must be an absolute path", src)
+			}
+			if scope.name == "user" && !strings.HasPrefix(e.Dest, "~/") && !strings.HasPrefix(e.Dest, "/") {
+				add(Error, e.Pos, "files.user.%s: dest must start with ~/ or /", src)
+			}
+			if scope.name == "system" && e.Method == "symlink" {
+				add(Error, e.Pos, "files.system.%s: symlink is only supported in user scope", src)
+			}
+			if prev, ok := dests[e.Dest]; ok {
+				add(Error, e.Pos, "files: %s is the dest of both %s and %s", e.Dest, prev, src)
+			}
+			dests[e.Dest] = src
+			if e.Content == "" && (e.Src.Remote == nil || e.Src.Remote.Commit != "") && !exists(e.Src.Path) {
+				add(Error, e.Pos, "files.%s: source %s does not exist", scope.name, src)
+			}
+			checkRequires(e.Requires, e.Pos, add)
+		}
+	}
+
+	for _, unit := range slices.Sorted(maps.Keys(s.Services)) {
+		svc := s.Services[unit]
+		if svc.Scope != "" && svc.Scope != "system" && svc.Scope != "user" {
+			add(Error, svc.Pos, "services.%s.scope must be \"system\" or \"user\"", unit)
+		}
+		if svc.Enabled == nil && svc.Running == nil {
+			add(Warning, svc.Pos, "services.%s sets neither enabled nor running", unit)
+		}
+		checkRequires(svc.Requires, svc.Pos, add)
+	}
+
+	for _, dir := range slices.Sorted(maps.Keys(s.Dconf)) {
+		if !strings.HasPrefix(dir, "/") || strings.HasSuffix(dir, "/") {
+			add(Error, at("dconf", dir), "dconf: %q must be an absolute dir without a trailing slash", dir)
+		}
+		keys := s.Dconf[dir]
+		for _, k := range slices.Sorted(maps.Keys(keys)) {
+			if err := checkDconfValue(keys[k]); err != nil {
+				add(Error, keys[k].Pos, "dconf %s/%s: %v", dir, k, err)
+			}
+		}
+	}
+
+	for _, sel := range slices.Sorted(maps.Keys(s.Requires)) {
+		pos := at("requires", sel)
+		if !selectorRe.MatchString(sel) {
+			add(Error, pos, "requires: %q is not a selector (module, module:id or module:glob)", sel)
+		}
+		checkRequires(s.Requires[sel], pos, add)
+	}
+
+	checkSensitive(s.Tree, add)
+	return is
+}
+
+// CheckEncrypted reports each plaintext secrets: value as an error, for secrets.require_encrypted.
+func CheckEncrypted(s *Spec) Issues {
+	var is Issues
+	for _, name := range s.PlaintextSecrets {
+		var pos ytree.Pos
+		if n := s.Tree.Lookup("secrets", name); n != nil {
+			pos = n.Pos
+		}
+		is = append(is, Issue{Level: Error, Pos: pos, Msg: fmt.Sprintf("secrets.%s is plaintext; encrypt it with \"msw secret encrypt\" or set secrets.require_encrypted: false", name)})
+	}
+	return is
+}
+
+func checkRequires(reqs []string, pos ytree.Pos, add func(Level, ytree.Pos, string, ...any)) {
+	for _, r := range reqs {
+		if !addrRe.MatchString(r) {
+			add(Error, pos, "requires: %q is not an address (module:id)", r)
+		}
+	}
+}
+
+func checkDconfValue(v *ytree.Node) error {
+	switch {
+	case v.IsNull():
+		return fmt.Errorf("value is empty")
+	case v.IsSeq():
+		for _, it := range v.Items {
+			if !it.IsScalar() {
+				return fmt.Errorf("lists may only hold scalars; use { gvariant: \"...\" } for complex values")
+			}
+		}
+	case v.IsMap():
+		if len(v.Entries) != 1 || v.Entries[0].Key != "gvariant" || !v.Entries[0].Value.IsString() {
+			return fmt.Errorf("maps must be { gvariant: \"...\" }")
+		}
+	}
+	return nil
+}
+
+func checkSensitive(t *ytree.Node, add func(Level, ytree.Pos, string, ...any)) {
+	t.Walk(func(p []string, n *ytree.Node) bool {
+		if n.Sensitive && n.IsScalar() && !matchesAny(p, sensitiveAllowed) {
+			add(Error, n.Pos, "%s holds a sensitive value (from ${secret.*} or a value the SOPS file's encrypted_regex selects), which is only allowed in file content and repo auth: values on argv leak into ps and logs", ytree.JoinPath(p))
+		}
+		// files.<scope>.<source> keys are paths, not field names.
+		if len(p) > 0 && n.IsString() && !n.Sensitive && n.Value != "" && plaintextKeyRe.MatchString(p[len(p)-1]) && !pathIs(p, "files", "*", "*") {
+			add(Warning, n.Pos, "%s looks like a secret but is plaintext; use ${secret.<name>} from a SOPS file", ytree.JoinPath(p))
+		}
+		return true
+	})
+}
+
+func matchesAny(p []string, patterns [][]string) bool {
+	return slices.ContainsFunc(patterns, func(a []string) bool { return pathIs(p, a...) })
+}

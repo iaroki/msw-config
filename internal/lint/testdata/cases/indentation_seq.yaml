@@ -1,0 +1,14 @@
+---
+- a
+- - b
+  - c
+- d: e
+  f: g
+-
+  h: i
+- &anchor
+  j: k
+- !tag
+  l: m
+- key: &x
+    n: o

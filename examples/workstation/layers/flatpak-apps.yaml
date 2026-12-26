@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../msw.schema.json
+---
+kind: "layer"
+version: 1
+description: "Desktop apps from Flathub"
+when: { os: "linux" }
+
+packages:
+  flatpak:
+    init: true
+    install:
+      - "app.zen_browser.zen"
+      - "com.github.tchx84.Flatseal"
+      - "com.mattjakeman.ExtensionManager"
+      - "com.slack.Slack"
+      - "dev.zed.Zed"
+      - "io.bassi.Amberol"
+      - "io.dbeaver.DBeaverCommunity"
+      - "page.tesk.Refine"
+      - "us.zoom.Zoom"
+    remove:
+      - "app.devsuite.Ptyxis"

@@ -1,0 +1,13 @@
+#!/usr/bin/env shebang-like
+---
+#missing space
+# good comment
+key: "value" # one space
+other: "x"  # two spaces
+third: "y"  #no space after hash
+###
+### banner
+#
+list:
+  - "a"  #tight
+  # indented comment

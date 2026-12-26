@@ -1,0 +1,25 @@
+secrets:
+    db_password: ENC[AES256_GCM,data:abc123==,iv:xyz=,tag:t==,type:str]
+    api_token: ENC[AES256_GCM,data:def456==,iv:uvw=,tag:s==,type:str]
+    port: ENC[AES256_GCM,data:MTIz,iv:a=,tag:b==,type:int]
+    hosts:
+        - ENC[AES256_GCM,data:aG9zdA==,iv:c=,tag:d==,type:str]
+        - ENC[AES256_GCM,data:b3RoZXI=,iv:e=,tag:f==,type:str]
+    plain_unencrypted: some value
+    count_unencrypted: 3
+sops:
+    kms: []
+    gcp_kms: []
+    azure_kv: []
+    hc_vault: []
+    age:
+        - recipient: age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+          enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBhYmMKZGVmCi0tLSBnaGkK
+            -----END AGE ENCRYPTED FILE-----
+    lastmodified: "2024-05-01T10:00:00Z"
+    mac: ENC[AES256_GCM,data:mac==,iv:iv=,tag:tag==,type:str]
+    pgp: []
+    unencrypted_suffix: _unencrypted
+    version: 3.9.0

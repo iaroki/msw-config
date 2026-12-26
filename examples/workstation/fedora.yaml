@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "fedora"
+description: "Fedora workstation"
+
+match:
+  os: "linux"
+  distro: "fedora"
+
+include:
+  - "layers/brew-cli.yaml"
+  - "layers/flatpak-apps.yaml"
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+
+vars:
+  user: "msytnyk"
+  terminal: "alacritty"
+
+repos:
+  dnf:
+    hashicorp:
+      baseurl: "https://rpm.releases.hashicorp.com/fedora/$releasever/$basearch/stable"
+      gpgkey: "https://rpm.releases.hashicorp.com/gpg"
+      key_fingerprint: "D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
+  copr:
+    - "atim/starship"
+  enable:
+    - "fedora-cisco-openh264"
+
+packages:
+  system:
+    install:
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - "alacritty"
+      - "git"
+      - name: "rpmfusion-free-release"
+        source: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
+      - "starship"
+      - name: "terraform"
+        repo: "hashicorp"
+      - "tmux"
+      - "vim-enhanced"
+      - "zsh"
+
+users:
+  - name: "${user}"
+    shell: "/usr/bin/zsh"
+
+files:
+  user:
+    files/zsh/zshrc: "~/.zshrc"

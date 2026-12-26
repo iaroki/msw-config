@@ -1,0 +1,15 @@
+---
+base: &base
+  name: "x"
+  value: 1
+derived:
+  <<: *base
+  name: y
+tagged: !!str 123
+custom: !mytag value
+set: !!set
+  ? a
+  ? b
+binary: !!binary aGVsbG8=
+alias_list:
+  - *base

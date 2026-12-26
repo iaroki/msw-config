@@ -1,0 +1,8 @@
+---
+short: "ok"
+long_value: "this line is definitely longer than eighty characters because it keeps going on and on"
+long_word: https://example.com/a/very/long/url/that/has/no/spaces/at/all/and/keeps/going/forever/and/ever
+# a comment that is very long and contains spaces so it should be flagged by the line length rule
+#https://example.com/a/very/long/url/that/has/no/spaces/at/all/and/keeps/going/forever/and/ever/more
+list:
+  - https://example.com/a/very/long/url/that/has/no/spaces/at/all/and/keeps/going/forever/and/ever/x

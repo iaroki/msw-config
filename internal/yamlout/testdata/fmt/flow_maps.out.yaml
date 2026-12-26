@@ -1,0 +1,25 @@
+---
+include:
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+  - path: "layers/mac.yaml"
+    when: { os: "darwin" }
+packages:
+  system:
+    install:
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - { debian: "fd-find", fedora: "fd-find" }
+      - name: "tool"
+        versions:
+          - 1
+          - 2
+      - { name: "x", opts: { a: "b" } }
+empty_map: {}
+dconf:
+  /org/gnome/desktop/input-sources:
+    sources: { gvariant: "[('xkb', 'us'), ('xkb', 'ru')]" }
+multiline_map: { a: 1, b: "two" }
+commented_map:
+  a: 1  # one
+  b: 2
+anchored: &m { a: 1 }

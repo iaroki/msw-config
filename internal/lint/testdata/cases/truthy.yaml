@@ -1,0 +1,17 @@
+---
+a: yes
+b: no
+c: on
+d: off
+e: True
+f: FALSE
+g: true
+h: false
+yes: 1
+on: 2
+"yes": "quoted"
+i: !!bool yes
+list:
+  - Yes
+  - y
+  - n

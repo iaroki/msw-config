@@ -1,0 +1,15 @@
+---
+groups: [sudo, kvm, "docker"]
+empty: []
+nested: [[a, b], [c]]
+mixed: [1, two, true, {name: x}]
+users:
+  - name: msytnyk
+    groups: [sudo, keyd]
+  - name: other
+    groups: []
+pairs: [a: 1, b: 2]
+multiline: [
+  one,
+  two
+]

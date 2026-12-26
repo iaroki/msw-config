@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=../msw.schema.json
+---
+kind: "layer"
+version: 1
+description: "Homebrew CLI tools shared by debian, fedora and macbook"
+
+packages:
+  brew:
+    init: true
+    taps: []
+    install:
+      - "lazygit"
+      - "neovim"
+      - name: "terraform-ls"
+        hold: true
+      - name: "pass"
+        when: { os: "darwin" }
+    remove: []

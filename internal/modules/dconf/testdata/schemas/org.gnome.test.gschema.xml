@@ -1,0 +1,286 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.gnome.settings-daemon.GsdPowerActionType">
+    <value nick="blank" value="0"/>
+    <value nick="suspend" value="1"/>
+    <value nick="nothing" value="5"/>
+  </enum>
+  <schema id="org.gnome.desktop.interface" path="/org/gnome/desktop/interface/">
+    <key name="show-battery-percentage" type="b">
+      <default>false</default>
+    </key>
+    <key name="clock-show-weekday" type="b">
+      <default>false</default>
+    </key>
+    <key name="enable-animations" type="b">
+      <default>false</default>
+    </key>
+    <key name="enable-hot-corners" type="b">
+      <default>false</default>
+    </key>
+    <key name="locate-pointer" type="b">
+      <default>false</default>
+    </key>
+    <key name="cursor-size" type="i">
+      <default>0</default>
+    </key>
+    <key name="text-scaling-factor" type="d">
+      <default>1.0</default>
+    </key>
+    <key name="gtk-theme" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.input-sources" path="/org/gnome/desktop/input-sources/">
+    <key name="sources" type="a(ss)">
+      <default>[]</default>
+    </key>
+    <key name="mru-sources" type="a(ss)">
+      <default>[]</default>
+    </key>
+    <key name="per-window" type="b">
+      <default>false</default>
+    </key>
+    <key name="show-all-sources" type="b">
+      <default>false</default>
+    </key>
+    <key name="xkb-options" type="as">
+      <default>[]</default>
+    </key>
+    <key name="current" type="u">
+      <default>0</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.datetime" path="/org/gnome/desktop/datetime/">
+    <key name="automatic-timezone" type="b">
+      <default>false</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.notifications" path="/org/gnome/desktop/notifications/">
+    <key name="show-banners" type="b">
+      <default>false</default>
+    </key>
+    <key name="show-in-lock-screen" type="b">
+      <default>false</default>
+    </key>
+    <key name="application-children" type="as">
+      <default>[]</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.privacy" path="/org/gnome/desktop/privacy/">
+    <key name="remember-recent-files" type="b">
+      <default>false</default>
+    </key>
+    <key name="recent-files-max-age" type="i">
+      <default>0</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.sound" path="/org/gnome/desktop/sound/">
+    <key name="event-sounds" type="b">
+      <default>false</default>
+    </key>
+    <key name="theme-name" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.session" path="/org/gnome/desktop/session/">
+    <key name="idle-delay" type="u">
+      <default>0</default>
+    </key>
+    <key name="session-name" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.wm.keybindings" path="/org/gnome/desktop/wm/keybindings/">
+    <key name="close" type="as">
+      <default>[]</default>
+    </key>
+    <key name="minimize" type="as">
+      <default>[]</default>
+    </key>
+    <key name="toggle-maximized" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-applications" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-applications-backward" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-windows" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-windows-backward" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-1" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-2" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-3" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-4" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-5" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-6" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-7" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-8" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-9" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-10" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-11" type="as">
+      <default>[]</default>
+    </key>
+    <key name="move-to-workspace-12" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-1" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-2" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-3" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-4" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-5" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-6" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-7" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-8" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-9" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-10" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-11" type="as">
+      <default>[]</default>
+    </key>
+    <key name="switch-to-workspace-12" type="as">
+      <default>[]</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.desktop.wm.preferences" path="/org/gnome/desktop/wm/preferences/">
+    <key name="mouse-button-modifier" type="s">
+      <default>''</default>
+    </key>
+    <key name="num-workspaces" type="i">
+      <default>0</default>
+    </key>
+    <key name="resize-with-right-button" type="b">
+      <default>false</default>
+    </key>
+    <key name="workspace-names" type="as">
+      <default>[]</default>
+    </key>
+    <key name="button-layout" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.mutter" path="/org/gnome/mutter/">
+    <key name="attach-modal-dialogs" type="b">
+      <default>false</default>
+    </key>
+    <key name="center-new-windows" type="b">
+      <default>false</default>
+    </key>
+    <key name="dynamic-workspaces" type="b">
+      <default>false</default>
+    </key>
+    <key name="edge-tiling" type="b">
+      <default>false</default>
+    </key>
+    <key name="focus-change-on-pointer-rest" type="b">
+      <default>false</default>
+    </key>
+    <key name="workspaces-only-on-primary" type="b">
+      <default>false</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.nautilus.list-view" path="/org/gnome/nautilus/list-view/">
+    <key name="use-tree-view" type="b">
+      <default>false</default>
+    </key>
+    <key name="default-zoom-level" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.settings-daemon.plugins.media-keys" path="/org/gnome/settings-daemon/plugins/media-keys/">
+    <key name="custom-keybindings" type="as">
+      <default>[]</default>
+    </key>
+    <key name="screensaver" type="as">
+      <default>[]</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.settings-daemon.plugins.media-keys.custom-keybinding">
+    <key name="name" type="s">
+      <default>''</default>
+    </key>
+    <key name="binding" type="s">
+      <default>''</default>
+    </key>
+    <key name="command" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.settings-daemon.plugins.power" path="/org/gnome/settings-daemon/plugins/power/">
+    <key name="idle-dim" type="b">
+      <default>false</default>
+    </key>
+    <key name="sleep-inactive-ac-type" enum="org.gnome.settings-daemon.GsdPowerActionType">
+      <default>'suspend'</default>
+    </key>
+    <key name="sleep-inactive-ac-timeout" type="i">
+      <default>0</default>
+    </key>
+    <key name="sleep-inactive-battery-type" enum="org.gnome.settings-daemon.GsdPowerActionType">
+      <default>'suspend'</default>
+    </key>
+    <key name="sleep-inactive-battery-timeout" type="i">
+      <default>0</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.shell.keybindings" path="/org/gnome/shell/keybindings/">
+    <key name="show-screenshot-ui" type="as">
+      <default>[]</default>
+    </key>
+    <key name="toggle-application-view" type="as">
+      <default>[]</default>
+    </key>
+    <key name="toggle-overview" type="as">
+      <default>[]</default>
+    </key>
+  </schema>
+  <schema id="org.gnome.shell.app-switcher" path="/org/gnome/shell/app-switcher/">
+    <key name="current-workspace-only" type="b">
+      <default>false</default>
+    </key>
+  </schema>
+</schemalist>

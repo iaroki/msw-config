@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "macbook"
+description: "MacBook, brew only"
+
+match:
+  os: "darwin"
+
+include:
+  - "layers/brew-cli.yaml"
+
+vars:
+  user: "msytnyk"
+
+packages:
+  brew:
+    install:
+      - "git"
+      - "gnupg"
+      - "pass-otp"
+      - "starship"
+      - "tmux"
+      - "zsh-autosuggestions"
+      - "zsh-syntax-highlighting"
+
+files:
+  user:
+    files/zsh/zshrc: "~/.zshrc"
+    files/git/gitconfig.tmpl:
+      dest: "~/.gitconfig"
+      method: "template"

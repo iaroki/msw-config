@@ -1,0 +1,25 @@
+---
+literal: |
+  line one
+    indented
+  line three
+
+keep: |+
+  kept
+
+
+strip: >-
+  folded
+  text
+indicator: |2
+    leading spaces
+seq:
+  - |
+    in a seq
+  - >
+    folded in seq
+nested:
+  deep:
+    script: |
+      echo "hi"
+       echo "more indented"

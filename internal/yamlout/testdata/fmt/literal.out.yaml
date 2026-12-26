@@ -1,0 +1,31 @@
+---
+script: |
+  #!/bin/sh
+  echo "hello"
+    indented line
+
+  after blank
+folded: >-
+  folded
+  text
+keep: "kept\n\n"
+next: "value"
+strip: |-
+  no newline
+indicator: |2
+    two extra spaces
+  base
+deep:
+  nested:
+    run: |
+      make build
+        && make test
+list:
+  - |
+    item block
+  - name: "x"
+    body: >
+      folded body
+      more
+header_comment: |  # explains
+  body

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="example">
+  <enum id="org.example.ClockFormat">
+    <value nick="24h" value="0"/>
+    <value nick="12h" value="1"/>
+  </enum>
+  <flags id="org.example.Days">
+    <value nick="mon" value="1"/>
+    <value nick="tue" value="2"/>
+  </flags>
+  <schema id="org.example.interface" path="/org/example/interface/">
+    <key name="clock-show-weekday" type="b">
+      <default>false</default>
+      <summary>Show the weekday</summary>
+    </key>
+    <key name="clock-format" enum="org.example.ClockFormat">
+      <default>'24h'</default>
+    </key>
+    <key name="days" flags="org.example.Days">
+      <default>[]</default>
+    </key>
+    <key name="idle-delay" type="u">
+      <default>300</default>
+    </key>
+    <child name="plugin" schema="org.example.plugin"/>
+  </schema>
+  <schema id="org.example.plugin">
+    <key name="active" type="b">
+      <default>true</default>
+    </key>
+  </schema>
+  <schema id="org.example.keybinding">
+    <key name="binding" type="s">
+      <default>''</default>
+    </key>
+  </schema>
+  <schema id="org.example.base">
+    <key name="name" type="s">
+      <default>''</default>
+    </key>
+    <key name="sources" type="a(ss)">
+      <default>[]</default>
+    </key>
+  </schema>
+  <schema id="org.example.derived" path="/org/example/derived/" extends="org.example.base">
+    <override name="name">'derived'</override>
+    <key name="scale" type="d">
+      <default>1.0</default>
+    </key>
+  </schema>
+</schemalist>

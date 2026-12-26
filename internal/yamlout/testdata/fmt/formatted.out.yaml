@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "debian"
+
+match:
+  os: "linux"
+  distro: "debian"
+
+include:
+  - "layers/brew-cli.yaml"
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+
+settings:
+  packages:
+    autoremove: true
+    apt_cache_ttl: 3600  # 1h, skip "apt-get update" when the cache is newer
+  removal:
+    max_collateral: 5
+    protected:
+      - "gnome-core"
+      - "sudo"
+
+packages:
+  system:
+    install:
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - "git"
+      - name: "terraform"
+        repo: "hashicorp"
+        version: "1.9.*"
+        hold: true
+    remove: []
+
+files:
+  system:
+    files/keyd/default.conf:
+      dest: "/etc/keyd/default.conf"
+      mode: "0644"
+      on_change: "systemctl restart keyd"
+script: |
+  echo one
+  echo "two"

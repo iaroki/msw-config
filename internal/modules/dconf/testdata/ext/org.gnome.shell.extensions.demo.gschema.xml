@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.demo" path="/org/gnome/shell/extensions/demo/">
+    <key name="panel-size" type="u">
+      <default>0</default>
+    </key>
+    <key name="show-clock" type="b">
+      <default>false</default>
+    </key>
+  </schema>
+</schemalist>

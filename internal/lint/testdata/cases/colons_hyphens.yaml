@@ -1,0 +1,13 @@
+---
+key : "value"
+key2:  "value"
+key3:   "value"
+list:
+  -  "two spaces"
+  -   "three"
+  - "one"
+? explicit
+:   "value"
+anchors:
+  - &a "x"
+  - *a : "aliased key"

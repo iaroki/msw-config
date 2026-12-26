@@ -1,0 +1,34 @@
+---
+version: 2
+project_name: "msw"
+
+builds:
+  - id: "msw"
+    main: "./cmd/msw"
+    binary: "msw"
+    env:
+      - "CGO_ENABLED=0"
+    goos:
+      - "linux"
+      - "darwin"
+    goarch:
+      - "amd64"
+      - "arm64"
+    flags:
+      - "-trimpath"
+    ldflags:
+      - "-s -w -X msw/internal/buildinfo.Version={{ .Version }} -X msw/internal/buildinfo.Commit={{ .ShortCommit }} -X msw/internal/buildinfo.Date={{ .Date }}"
+
+archives:
+  - formats:
+      - "binary"
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  disable: true

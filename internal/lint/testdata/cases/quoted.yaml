@@ -1,0 +1,35 @@
+---
+plain: value
+single: 'value'
+double: "value"
+int: 42
+float: 3.14
+bool: true
+null_value: null
+tilde: ~
+empty:
+date: 2024-01-01
+octal_like: 0o17
+"quoted key": "v"
+'single key': plain value
+list:
+  - plain item
+  - 'single item'
+  - "double item"
+  - 12
+flow: { a: plain, b: 'x', c: "y" }
+seq_flow: [a, 'b', "c"]
+tagged: !!str plain
+custom: !custom plain
+literal: |
+  text here
+folded: >-
+  folded text
+quotes_inside: 'he said "hi"'
+url: http://example.com
+redundant: "simple"
+needed: "a: b"
+needed2: "#hash"
+inflow: { k: "a,b" }
+multi: "line one
+  line two"

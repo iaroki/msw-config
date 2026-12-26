@@ -1,0 +1,15 @@
+---
+base: &base
+  name: base
+  enabled: yes
+derived:
+  <<: *base
+  name: derived
+tagged: !!str 0644
+custom: !env HOME
+ref: *base
+&k anchored_key: value
+list:
+  - &item first
+  - *item
+binary: !!binary aGVsbG8=

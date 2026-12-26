@@ -1,0 +1,643 @@
+# msw user guide
+
+msw configures a workstation from YAML, the way Terraform configures infrastructure. You describe the machine in a **spec**, msw compares it with the live system and its **state file**, shows a **plan**, and **applies** only what differs. It manages system packages (apt, dnf), Homebrew, Flatpak, package repositories, users and groups, dotfiles and system files, systemd services, GNOME dconf settings and basic system settings (hostname, timezone, locale).
+
+Contents:
+
+1. [Install](#install)
+2. [Concepts](#concepts)
+3. [First run](#first-run)
+4. [Writing specs](#writing-specs)
+5. [Modules](#modules)
+6. [Plan and apply](#plan-and-apply)
+7. [Targeting and skipping](#targeting-and-skipping)
+8. [State](#state)
+9. [Secrets](#secrets)
+10. [Remote specs](#remote-specs)
+11. [Configuration](#configuration)
+12. [Formatting and linting](#formatting-and-linting)
+13. [Safety rails](#safety-rails)
+14. [Troubleshooting](#troubleshooting)
+
+The module reference with addresses and removal behaviour is in [modules.md](modules.md).
+
+## Install
+
+Build from source with Go 1.26 or newer:
+
+```bash
+git clone git@github.com:iaroki/msw-config.git && cd msw-config
+just build                 # ./bin/msw
+install -m 0755 bin/msw ~/.local/bin/msw
+```
+
+`just build-all` cross-compiles static binaries for linux and darwin, amd64 and arm64, into `dist/`. The binary has no runtime dependencies. It calls the tools it manages (`apt-get`, `dnf`, `brew`, `flatpak`, `systemctl`, `dconf`) and `sudo` for system changes.
+
+Shell completion: `msw completion zsh > "${fpath[1]}/_msw"` (also `bash`, `fish`).
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| Spec | `kind: "spec"`. The root file for one machine, for example `debian.yaml`. It is what you apply. |
+| Layer | `kind: "layer"`. A reusable part (a shared brew list, GNOME settings). It is only included, never applied directly. |
+| State | `<spec>.state.yaml` next to the spec. What msw manages and the last-known attributes. Commit it. |
+| Module | A management area: `system`, `repos.apt`, `repos.dnf`, `repos.copr`, `repos.enable`, `packages.system`, `packages.brew`, `packages.flatpak`, `users`, `files`, `services`, `dconf`. |
+| Address | One resource: `<module>:<id>`, for example `packages.system:vim`, `files:~/.zshrc`, `services:keyd`, `dconf:/org/gnome/mutter/edge-tiling`. |
+| Selector | A CLI filter: a module prefix (`packages`), an address, or a glob (`dconf:/org/gnome/desktop/wm/*`). |
+| Facts | What msw detects about the machine: OS, distro, version, codename, arch, desktop, WSL, package managers, hostname. `msw facts` prints them. |
+
+msw only touches what the spec or the state mentions. A package you install by hand is ignored until you add it to the spec (unless you opt into `exclusive: true`, see [Packages](#packages)).
+
+For every address msw compares three things: the spec (desired), the state (what msw did last time) and the live system:
+
+| In spec | In state | Live | Action |
+|---|---|---|---|
+| yes | no | absent | create |
+| yes | no | present | adopt: record it, change only what differs |
+| yes | yes | absent or changed | repair drift |
+| no | yes | present | remove (per the removal policy in [modules.md](modules.md)) |
+| no | yes | absent | forget |
+| `remove:` list | any | present | remove |
+
+## First run
+
+Scaffold a spec repository for this machine:
+
+```bash
+msw init ~/workstation
+cd ~/workstation
+```
+
+`init` writes:
+
+| File | Purpose |
+|---|---|
+| `<hostname>.yaml` | the spec for this machine, with a `match:` for its OS |
+| `layers/base.yaml` | a starter layer the spec includes |
+| `files/` | sources for managed files |
+| `msw.yaml` | repo config: lint, removal policy, state encryption |
+| `.yamllint`, `.sops.yaml`, `.gitignore` | lint rules, SOPS recipients, ignores |
+| `msw.schema.json` | JSON schema for editor completion |
+
+If you already have a configured machine, import what you installed instead of typing it:
+
+```bash
+msw import -o layers/imported.yaml
+```
+
+The import lists only what you installed yourself: system packages marked manual that nothing else depends on (minus the base system), top-level Homebrew formulae and casks with their taps and pins, and Flatpak apps. Review the file, then include it from the spec:
+
+```yaml
+include:
+  - "layers/base.yaml"
+  - "layers/imported.yaml"
+```
+
+Now look at the plan. On a machine that already matches, every line is an adopt:
+
+```bash
+msw plan
+msw apply
+```
+
+msw finds the spec from `-s <path|url>`, then `MSW_SPEC`, then `specs.<hostname>` in the user config, then `<repo>/<hostname>.yaml` (with `repo:` from the user config), then `./<hostname>.yaml`.
+
+On a fresh machine where Homebrew or Flatpak are missing, `msw bootstrap` installs only the package managers and Flatpak remotes, so you can check the full plan afterwards.
+
+## Writing specs
+
+Every file starts with `---` and declares its `kind` and `version`. Strings are double-quoted, lists are block style (see [Formatting and linting](#formatting-and-linting)).
+
+```yaml
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "debian"
+description: "Debian trixie laptop"
+
+match:
+  os: "linux"
+  distro: "debian"
+
+include:
+  - "layers/brew-cli.yaml"
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+
+vars:
+  user: "alice"
+  terminal: "alacritty"
+
+settings:
+  packages:
+    autoremove: true
+  skip:
+    - "packages.flatpak"
+
+packages:
+  system:
+    install:
+      - "git"
+      - "zsh"
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+```
+
+Top-level keys: `kind`, `version`, `name`, `description`, `match` (specs only), `include`, `vars`, `secrets`, `settings`, `requires`, `when` (layers only), `system`, `repos`, `packages`, `users`, `files`, `services`, `dconf`, `update`, `hooks`. Unknown keys are an error.
+
+### Includes and merging
+
+- An include is a path or glob relative to the including file, a URL (see [Remote specs](#remote-specs)), or `{ path, when }`.
+- Precedence: the spec wins over layers, and a later layer wins over an earlier one.
+- Maps (`vars`, `settings`, `services`, `dconf`, `repos.*`, `requires`) merge deeply; `users` merge by `name`.
+- Package lists are a union. `exclude:` in a package section drops an inherited item. The same name in `install` and `remove` is an error.
+- Every file is interpolated before it is merged, so duplicates, `exclude:` and conflicts compare resolved names. When two files list one package with different versions, the higher-precedence one wins with a warning.
+- Lists that merge as a union: package `install`, `remove` and `exclude`, brew `taps`, `repos.copr`, `repos.enable`, hooks, `settings.skip` and `update.managers`. Any other list, such as `settings.removal.protected` or a dconf list value, is replaced by the higher-precedence file.
+- Two layers that put different sources on one file destination are an error, unless the spec itself sets that destination.
+- `msw render --explain` prints the merged spec with the `file:line` behind every value.
+
+### Conditions
+
+`match:` in a spec must hold, otherwise the run fails (it stops you applying the macbook spec on the Fedora box). `when:` skips an include, a layer, a package item, a file entry, a user, a user group, a service or a repo when it does not hold.
+
+```yaml
+when:
+  os: "linux"
+  distro:
+    - "debian"
+    - "ubuntu"
+  desktop: "gnome"
+  hostname: "!work-*"
+  wsl: false
+```
+
+Keys combine with AND, a list means OR, values are globs, and `!` negates. `distro` also matches `ID_LIKE`, so `debian` matches Ubuntu.
+
+### Variables
+
+`${name}` refers to `vars`. Built-ins: `${facts.home}`, `${facts.user}`, `${facts.hostname}`, `${facts.distro}`, `${facts.codename}`, `${facts.version}`, `${facts.arch}`, `${env.NAME}` and `${secret.name}`. `--var name=value` overrides a variable for one run. Write `$${` for a literal `${`. An unknown variable is an error. Map keys are never interpolated; only values are.
+
+### Dependencies
+
+msw orders work by a dependency graph. Most edges are inferred: packages wait for their repos, a service waits for the package with its name, a user group waits for the package that creates it, GNOME extension settings wait for the extension package. Add the rest with `requires:` on an item, or in the top-level map for resources without an item form:
+
+```yaml
+services:
+  keyd:
+    enabled: true
+    requires:
+      - "files:/etc/keyd/default.conf"
+
+requires:
+  "dconf:/org/gnome/shell/extensions/just-perfection/*":
+    - "packages.system:gnome-shell-extension-just-perfection"
+```
+
+`msw graph` prints the graph (`--dot` for Graphviz). A missing dependency is reported at plan time with a hint.
+
+## Modules
+
+### System
+
+Linux with systemd only.
+
+```yaml
+system:
+  hostname: "debian"
+  timezone: "Europe/Kyiv"
+  locale: "en_US.UTF-8"
+  keymap: "us"
+```
+
+### Repositories
+
+```yaml
+repos:
+  apt:
+    hashicorp:
+      uris: "https://apt.releases.hashicorp.com"
+      suites: "${facts.codename}"
+      components: "main"
+      key_url: "https://apt.releases.hashicorp.com/gpg"
+      key_fingerprint: "D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
+  dnf:
+    hashicorp:
+      baseurl: "https://rpm.releases.hashicorp.com/fedora/$releasever/$basearch/stable"
+      gpgkey: "https://rpm.releases.hashicorp.com/gpg"
+      key_fingerprint: "D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
+  copr:
+    - "atim/starship"
+  enable:
+    - "fedora-cisco-openh264"
+```
+
+- apt repos become deb822 files `/etc/apt/sources.list.d/msw-<name>.sources` with a keyring in `/etc/apt/keyrings/`. The key comes from `key_url` or an inline `key:`, and msw checks `key_fingerprint` before trusting it.
+- dnf repos become `/etc/yum.repos.d/msw-<name>.repo`. Inline `source:` works for both when you need full control.
+- Private repos take `auth: { login, password }`; put the password in a secret (see [Secrets](#secrets)).
+- The section for the other package manager is skipped and need not be complete, so one layer can carry apt and dnf variants.
+
+### Packages
+
+```yaml
+packages:
+  system:
+    install:
+      - { debian: "build-essential", fedora: "@development-tools" }
+      - name: "corp-vpn"
+        source: "https://downloads.example.com/corp-vpn_amd64.deb"
+        sha256: "<sha256 of the file>"
+      - name: "terraform"
+        repo: "hashicorp"
+        version: "1.9.*"
+        hold: true
+      - "vim"
+    remove:
+      - "libreoffice*"
+      - "thunderbird"
+  brew:
+    init: true
+    taps:
+      - "hashicorp/tap"
+    install:
+      - "hashicorp/tap/terraform-ls"
+      - "neovim"
+      - name: "pass"
+        when: { os: "darwin" }
+  flatpak:
+    init: true
+    install:
+      - "org.mozilla.firefox"
+```
+
+- Item forms: a plain name, a per-distro map (a missing distro skips the item there), or the full form with `name`, `version`, `hold`, `repo`, `source`, `sha256`, `when`, `requires`.
+- On dnf, `@name` installs a comps group and `@^name` an environment group.
+- A name that another package provides (`vim` is `vim-enhanced` on Fedora) is matched to the installed provider.
+- `version` is an exact version or a glob; msw installs or downgrades to reach it. `hold: true` locks the package (`apt-mark hold`, `dnf versionlock`, `brew pin`, `flatpak mask`). Brew does not support `version`; use a versioned formula such as `postgresql@16`.
+- `remove:` uninstalls packages even though msw never installed them. Globs match installed packages.
+- A package you drop from `install` is uninstalled if msw installed or adopted it. Packages pulled in as dependencies are kept.
+- Adopting a package marks it as manually installed (`apt-mark manual`, `dnf mark install` or `dnf mark user` on dnf5, `brew tab --installed-on-request`) when the package manager had it as a dependency, so autoremove keeps it.
+- `exclusive: true` on a section makes the list authoritative: installed top-level packages that you installed yourself and that are not listed are removed (like `brew bundle --cleanup`). Dependencies and the base system are never candidates. Off by default.
+- A glob in `remove:` or `exclusive: true` never removes an Essential, required, important or `removal.protected` package: msw keeps it and says so. Naming such a package exactly is blocked (see [Safety rails](#safety-rails)).
+- `packages.brew.init: true` installs Homebrew if it is missing. Brew never runs through sudo.
+- `packages.flatpak.init: true` installs flatpak and the Flathub remote. Other remotes go under `remotes: { name: { url } }`; `scope: "user"` installs per user. A listed remote that exists but is disabled is enabled.
+
+### Users
+
+```yaml
+users:
+  - name: "${facts.user}"
+    shell: "/usr/bin/zsh"
+    groups:
+      - "dialout"
+      - name: "docker"
+        requires:
+          - "packages.system:docker.io"
+    remove_groups:
+      - "games"
+```
+
+Group changes take effect after you log in again; msw says so. A group must already exist, or come from a package of the same name or one named in the group's `requires:` (like `docker` above); otherwise the plan says which `requires:` to add. Dropping a group from the spec only forgets it; `remove_groups` removes membership.
+
+### Files
+
+```yaml
+files:
+  user:
+    files/zsh/zshrc: "~/.zshrc"
+    files/alacritty/: "~/.config/alacritty/"
+    files/git/gitconfig.tmpl:
+      dest: "~/.gitconfig"
+      method: "template"
+  system:
+    files/keyd/default.conf:
+      dest: "/etc/keyd/default.conf"
+      mode: "0644"
+      on_change: "systemctl restart keyd"
+```
+
+- The key is the source path, relative to the file that declares it, so layers carry their own files. The short form is `source: "dest"`.
+- `method`: `copy` (default), `symlink`, or `template` (Go `text/template` with `.Vars`, `.Facts`, `.Env` and `{{ secret "name" }}`).
+- A directory source manages every file in it; `ignore:` adds glob exclusions.
+- `user` files are written as you; `system` files through sudo, with `mode`, `owner` and `group`.
+- An existing file that msw takes over is moved to `<dest>.msw-orig` and restored when you drop the entry.
+- If both the live file and the source changed since the last apply, that is a conflict. `msw plan` shows it as `resolve`; interactive `apply` then asks: overwrite, keep, diff, or pull the live file back into the source. Auto mode fails unless `--on-conflict overwrite|keep`.
+- `msw files diff <dest>` shows the difference; `msw files pull <dest>` copies a live edit back to the source.
+- `on_change` runs once after the file changes.
+
+### Services
+
+```yaml
+services:
+  keyd:
+    enabled: true
+    running: true
+  syncthing:
+    scope: "user"
+    enabled: true
+    running: true
+  libvirtd:
+    enabled: true
+    package: "libvirt-daemon-system"
+```
+
+The unit must exist or come from a package in the spec (`syncthing` above needs the `syncthing` package). `enabled` means enabled at boot (`enabled-runtime` counts as disabled). Static, indirect, generated and alias units cannot be enabled, so `enabled:` on them is an error; use `running:` only. A unit that exits within a second of starting fails the apply; msw still records its previous state. Dropping a service restores its previous enabled and running state.
+
+### GNOME settings (dconf)
+
+```yaml
+dconf:
+  /org/gnome/desktop/interface:
+    enable-animations: false
+    clock-show-weekday: true
+  /org/gnome/desktop/wm/keybindings:
+    close:
+      - "<Alt>q"
+    switch-applications: []
+  /org/gnome/desktop/input-sources:
+    sources: { gvariant: "[('xkb', 'us'), ('xkb', 'ua')]" }
+```
+
+Groups look like `dconf dump`. YAML values become GVariant; installed GSettings schemas decide exact types and catch typos in key names. Schemas are found as GLib finds them: `GSETTINGS_SCHEMA_DIR`, then `XDG_DATA_HOME` and `XDG_DATA_DIRS`, plus GNOME Shell extension schema directories. `{ gvariant: "..." }` passes a raw value, which must match the schema type. Plans and state show type annotations where the plain text would be ambiguous (`uint32 300`, `@as []`), and a live value of the wrong type is drift that msw rewrites. Needs a GNOME session bus; otherwise the module is skipped with a reason. Dropping a key restores the value it had before msw changed it.
+
+### Hooks and update settings
+
+```yaml
+hooks:
+  pre_apply:
+    - "echo starting"
+  post_apply:
+    - "fc-cache -f"
+update:
+  managers:
+    - "packages.system"
+    - "packages.brew"
+  full_upgrade: false
+  greedy: false
+```
+
+## Plan and apply
+
+```bash
+msw plan                        # what would change
+msw apply                       # show the plan, ask, then converge
+msw apply -y                    # auto mode: no prompts
+msw check                       # exit 2 if the system drifted from the spec
+msw refresh                     # record live versions in state; changes nothing
+msw update                      # upgrade packages, keeping pins and holds
+msw update packages.system:git  # upgrade only these packages
+msw apply --update              # upgrade first, then converge
+```
+
+Plan output marks each change: `+` create, `~` change, `-` remove, `=` adopt, `!` drift repair, `x` blocked or failed. Hidden reasons (dependencies, collateral removals, pins) are printed under the line.
+
+**Interactive mode** is the default on a terminal. `apply` asks `Apply N changes? [y/N/s]`; `s` lets you pick changes by number (`1,3-5`), and their dependencies are added back. It also asks about file conflicts, collateral removals and downgrades.
+
+**Auto mode** (`-y`, no terminal, `MSW_AUTO=1`, or `interactive: "never"` in the user config) never prompts. Anything that would need a decision fails, and sudo runs with `-n`.
+
+**Saved plans** let you review now and apply later:
+
+```bash
+msw plan --out plan.yaml
+msw apply plan.yaml
+```
+
+`apply plan.yaml` reuses the spec, state file, targets, skips, `--no-deps` and `--skip-sensitive` recorded in the plan, so don't repeat those flags. `--var` values are not saved: pass the same `--var` flags again. `apply` refuses a saved plan if the spec, the remote commit or the state changed since.
+
+**Other useful flags:** `--dry-run` prints commands without running them, `--fail-fast` stops at the first failure (otherwise independent work continues and dependents of a failure are skipped), `--output json` for scripts, `-v` / `-vv` for more detail, `--detailed-exitcode` on `plan` to exit 2 when there are changes.
+
+Exit codes: 0 success, 1 error, 2 changes or drift (`check`, `plan --detailed-exitcode`), 3 blocked by a safety rail.
+
+**Privilege:** run msw as your user. It asks for sudo once, and only when the plan has system changes; adopting resources needs none. A few plan-time reads need root (dnf4 removal simulation, root-only files), and msw asks for sudo then. Running as root is refused unless `--allow-root`.
+
+**Removing everything:** `msw destroy [selectors]` removes or forgets everything in state, per the removal policy, after a double confirmation: yes/no, then this machine's hostname. Auto mode needs both `-y` and `--confirm <hostname>`.
+
+## Targeting and skipping
+
+Positional arguments to `plan`, `apply`, `check`, `refresh`, `update`, `graph`, `destroy` and `state` commands are selectors:
+
+```bash
+msw apply packages                         # every packages.* module, plus repos they need
+msw apply packages.brew services
+msw apply services:keyd                    # one resource plus what it requires
+msw apply "dconf:/org/gnome/desktop/wm/*"
+msw apply services --no-deps               # do not pull in dependencies
+msw apply -x dconf -x packages.flatpak     # everything except these
+MSW_SKIP=dconf,services msw check
+```
+
+- Selectors match the spec and the state, so `msw apply packages` also removes packages you deleted from the spec.
+- Skips come from `-x`, `MSW_SKIP`, `settings.skip` in the spec, and `skip.<hostname>` in the user config. The plan header lists them. A skip wins over a target and never uninstalls anything.
+- If a selected resource needs a skipped one that is not satisfied, the plan fails and says which.
+
+## State
+
+The state file sits next to the spec (`debian.yaml` keeps `debian.state.yaml`) and belongs in git: after `msw update`, its diff shows exactly what was upgraded. It records which resources msw manages, how they got there (created or adopted), versions, file hashes and the values to restore on removal. It never holds secret values.
+
+A state file is bound to one machine. msw refuses a state written on another machine; give each machine its own spec that includes shared layers.
+
+```bash
+msw state list [selectors]       # managed addresses
+msw state show <address>         # recorded attributes
+msw state rm <address>           # stop managing; changes nothing on the system
+msw state mv <from> <to>         # rename an address
+msw state import <address>       # adopt a live resource without a full apply
+msw state export --to <file>     # copy the state elsewhere
+```
+
+Writes are atomic, and the last 5 versions are kept in `~/.local/state/msw/backups/`. Runs take a lock, so two msw processes cannot apply the same spec at once.
+
+**Encrypted state.** The state reveals installed software, paths and settings. With `state.encrypt: true` in `msw.yaml`, msw writes it as a SOPS file using the recipients of the `.sops.yaml` rule that matches the state file, so add one, for example `path_regex: "\\.state\\.yaml$"` with your `age:` recipients. Addresses stay readable so git diffs show which resources changed; every value is encrypted, and unchanged values keep their ciphertext so diffs stay small. `msw state encrypt|decrypt` converts the file now, `msw state rotate` re-encrypts everything with a new data key. Every command that reads state then needs your age key.
+
+## Secrets
+
+msw uses [SOPS](https://github.com/getsops/sops) with [age](https://github.com/FiloSottile/age) keys. Decryption runs inside msw, so `plan` and `apply` do not need the `sops` binary; the authoring commands (`msw secret ...`) call `sops`.
+
+1. Create a key where SOPS looks for it: `~/.config/sops/age/keys.txt` on Linux, `~/Library/Application Support/sops/age/keys.txt` on macOS (unless `XDG_CONFIG_HOME` is set). `msw init` prints the exact command, for example `mkdir -p ~/.config/sops/age && age-keygen -o ~/.config/sops/age/keys.txt`.
+2. Put the public key (`age1...`) into `.sops.yaml` in place of the placeholder `msw init` wrote.
+3. Create a secrets layer, encrypt it, then set values:
+
+   ```bash
+   printf -- '---\nkind: "layer"\nversion: 1\nsecrets: {}\n' > layers/secrets.sops.yaml
+   msw secret encrypt --in-place layers/secrets.sops.yaml
+   msw secret set layers/secrets.sops.yaml corp_token   # prompts for the value, no echo
+   ```
+
+   ```yaml
+   # layers/secrets.sops.yaml after encryption: names readable, values encrypted
+   ---
+   kind: "layer"
+   version: 1
+   secrets:
+     corp_token: "ENC[AES256_GCM,data:...,type:str]"
+   sops:
+     ...
+   ```
+
+4. Include it and reference values as `${secret.name}`, or `{{ secret "name" }}` in templates:
+
+   ```yaml
+   include:
+     - "layers/secrets.sops.yaml"
+   files:
+     user:
+       files/netrc.tmpl:
+         dest: "~/.netrc"
+         method: "template"
+   ```
+
+Secrets may only end up in file content and repo `auth` fields. Anything that would put a secret on a command line (package names, hooks, dconf values) is a validation error. Files with secret content get mode `0600` by default, and plans, logs and `--output json` show `(sensitive)` instead of the value. `--show-sensitive` reveals values in a plan or `files diff`.
+
+Which values count as sensitive: everything under `secrets:`, repo `auth` and file `content`. In a file whose `.sops.yaml` rule sets `encrypted_regex` or `encrypted_suffix`, every encrypted value is sensitive too. A whole-file encrypted layer can therefore carry package names that stay usable.
+
+A plaintext `secrets:` entry is a validation error; set `secrets.require_encrypted: false` (in `msw.yaml`, a layer or the spec's `settings`) to allow it while you set things up.
+
+Other ways to use SOPS:
+
+- **Encrypted file sources:** any file under `files/` can be a SOPS file (`files/ssh/config.sops`); msw writes the decrypted content.
+- **Fully encrypted specs or layers:** `debian.sops.yaml` still keeps its state in `debian.state.yaml`.
+
+Commands:
+
+```bash
+msw secret encrypt <file> [--in-place]   # sops encrypt with .sops.yaml rules, then restyle
+msw secret edit <file>                   # sops edit
+msw secret set <file> <name>             # set one value in an encrypted file, from a prompt or stdin
+msw secret list                          # encrypted files and key paths, never values
+msw secret check                         # everything .sops.yaml says to encrypt is encrypted (pre-commit hook)
+msw secret updatekeys                    # after changing recipients in .sops.yaml
+msw secret rotate                        # new data keys for every SOPS file in the spec
+msw decrypt <file|url> [-o out]          # print a decrypted file
+msw render --decrypt                     # merged spec with plaintext secrets; fails without a key
+```
+
+Key lookup follows SOPS: `SOPS_AGE_KEY_FILE`, `SOPS_AGE_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY_FILE`, then `~/.config/sops/age/keys.txt` (macOS: `~/Library/Application Support/sops/age/keys.txt`). `--identity <file>` or `secrets.sops_age_key_file` in the user config sets the file. On a new machine without the key, `--skip-sensitive` applies everything except resources that need decryption.
+
+## Remote specs
+
+A spec or layer can come from a URL. msw downloads the whole repository at one commit, so relative includes, globs, file sources and SOPS files resolve inside that snapshot:
+
+```bash
+msw apply -s "https://github.com/alice/workstation/blob/main/debian.yaml"
+msw apply -s "https://gitlab.com/alice/workstation/-/blob/main/debian.yaml"
+msw apply -s "git::ssh://git@github.com/alice/workstation.git//debian.yaml?ref=v1.2"
+```
+
+Plain `https://host/path/spec.yaml` URLs also work, file by file, without globs or directory sources. A local spec can include remote layers too.
+
+- The plan header shows the resolved commit, and saved plans and state record it.
+- Branch refs are re-resolved after 5 minutes (`sources.ref_ttl`, seconds) or with `--refresh`; `--offline` uses the newest cached snapshot.
+- Private repos: `MSW_GITHUB_TOKEN` / `GITHUB_TOKEN`, `MSW_GITLAB_TOKEN` / `GITLAB_TOKEN`; `git::` URLs use your git credentials and SSH agent.
+- State for a remote spec lives in `~/.local/state/msw/remote/...`; `--state <file>` or `state_paths.<spec name>` in the user config (the spec's `name:`, or its file name without `.yaml`) puts it somewhere else.
+- `sources.allow` in the user config restricts which remotes msw fetches, for example `github.com/alice/*`. A remote spec runs commands with sudo on your machine, so only use sources you trust.
+- `msw cache list|clean` manages downloaded snapshots.
+
+## Configuration
+
+msw's own settings live in `kind: "config"` files. Later sources win:
+
+1. built-in defaults
+2. user config `~/.config/msw/config.yaml` (or `--config`, `MSW_CONFIG`): machine-local, never committed
+3. repo config `msw.yaml` at the root of the spec repo: shared policy, committed
+4. `settings:` in layers, then in the spec
+5. `MSW_*` environment variables, for example `MSW_OUTPUT_LEVEL=debug`
+6. command-line flags
+
+Each key has a scope: a committed file cannot set machine-only keys such as `binaries` or `sources.allow`. Directory defaults follow XDG: logs in `$XDG_STATE_HOME/msw/logs` (`~/.local/state/msw/logs`), downloaded specs in `$XDG_CACHE_HOME/msw/sources` (`~/.cache/msw/sources`).
+
+User config example:
+
+```yaml
+---
+kind: "config"
+version: 1
+repo: "~/workstation"
+specs:
+  work-laptop: "work.yaml"
+skip:
+  work-laptop:
+    - "dconf"
+output:
+  level: "info"
+  color: "auto"
+interactive: "auto"
+privilege:
+  method: "sudo"
+  keepalive: 60  # 1m
+secrets:
+  sops_age_key_file: "~/.config/sops/age/keys.txt"
+sources:
+  allow:
+    - "github.com/alice/*"
+```
+
+Repo config (`msw.yaml`) example:
+
+```yaml
+---
+kind: "config"
+version: 1
+state:
+  encrypt: true
+lint:
+  enforce: "error"
+removal:
+  max_collateral: 5
+  protected:
+    - "gnome-core"
+    - "systemd"
+packages:
+  autoremove: true
+  apt_cache_ttl: 3600  # 1h
+```
+
+Commands:
+
+```bash
+msw config show --origin        # every effective value and where it came from
+msw config get removal.max_collateral
+msw config set output.level debug --user
+msw config set state.encrypt true --repo
+msw config path                 # config files in use
+msw config validate
+```
+
+`msw config show` lists every key that has a value or a default; `msw config show --origin` also says where each value came from.
+
+## Formatting and linting
+
+msw writes and expects one YAML style: `---` at the top, double-quoted strings, block lists, 2-space indentation, modes as strings (`mode: "0644"`), only `true`/`false` as booleans.
+
+```bash
+msw fmt                 # restyle the spec and every local layer it includes, keeping comments
+msw fmt *.yaml layers/  # restyle these files and directories; works for specs of other machines too
+msw fmt --check         # exit 1 if a file would change (CI, pre-commit)
+msw fmt --no-sort       # keep package list order
+msw validate            # schema, merge conflicts, dependency graph, unknown dconf keys, style
+msw schema > msw.schema.json
+```
+
+`lint.enforce` in `msw.yaml` decides whether style problems are ignored (`off`), reported (`warn`, default) or block `validate`, `plan` and `apply` (`error`). The built-in checker reads the rules from `.yamllint`; `lint.engine: "yamllint"` uses the external yamllint instead. SOPS files are not linted: sops writes its own comments. The `.yamllint` from `msw init` also ignores `*.sops.yaml` for the comments rule, for when you run yamllint yourself.
+
+With the schema in place, editors that use yaml-language-server complete and check keys through the `# yaml-language-server: $schema=msw.schema.json` line at the top of each file (`../msw.schema.json` in `layers/`).
+
+## Safety rails
+
+- **Protected packages.** Removing an Essential package, one with priority required or important (on Fedora: core packages such as `systemd`, `glibc`, `dnf`, `rpm`, `kernel*`, plus dnf's protected packages), or a package in `removal.protected` is blocked (exit 3) when you name it in `remove:` or drop it from the spec. A glob or `exclusive: true` that matches one keeps it and prints a notice.
+- **Collateral removals.** Before uninstalling, msw simulates the removal and lists what else would go. It is always blocked when that includes a protected package as above, a held package, or a package the spec installs. Otherwise interactive mode asks; auto mode needs `--allow-collateral`, which also lifts the `removal.max_collateral` limit. The packages of a dnf group you remove are listed but do not count as collateral.
+- **The privilege tool.** Removing `sudo` (or `doas`) while msw uses it is always blocked.
+- **Downgrades** to reach a pinned version ask, or need `--allow-downgrade` in auto mode.
+- **File conflicts** never overwrite your edits silently (see [Files](#files)).
+- **Breaking removals.** Removing a package that a kept service or group still needs is blocked at plan time.
+- **Wrong machine.** A spec whose `match:` fails, or a state from another machine, stops the run.
+
+## Troubleshooting
+
+- `msw doctor` checks facts, binaries, sudo, age keys, state and config, and prints what it found.
+- `msw validate` explains spec problems with `file:line`.
+- `msw render --explain` shows which file set each value.
+- `-v` prints commands as they run; `-vv` adds traces. Every run is also logged to `~/.local/state/msw/logs/` with secrets redacted (`log.*` settings).
+- `msw apply --dry-run` prints the commands it would run without running them.
+- "state belongs to another machine": the spec was applied elsewhere; give this machine its own spec.
+- "sudo: a password is required" in auto mode: run once interactively, or configure passwordless sudo for the automation user.
+- A blocked change (exit 3) explains the rail and the flag that overrides it.

@@ -1,0 +1,146 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "debian"
+description: "Debian trixie laptop"
+
+match:
+  os: "linux"
+  distro: "debian"
+
+include:
+  - "layers/brew-cli.yaml"
+  - "layers/flatpak-apps.yaml"
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+
+vars:
+  user: "msytnyk"
+  terminal: "alacritty"
+
+settings:
+  packages:
+    autoremove: true
+    apt_cache_ttl: 3600  # 1h
+  removal:
+    max_collateral: 5
+    protected:
+      - "gnome-core"
+      - "gnome-shell"
+      - "task-*-desktop"
+      - "sudo"
+      - "systemd"
+
+system:
+  hostname: "debian"
+  timezone: "Europe/Kyiv"
+
+repos:
+  apt:
+    hashicorp:
+      uris: "https://apt.releases.hashicorp.com"
+      suites: "${facts.codename}"
+      components: "main"
+      key_url: "https://apt.releases.hashicorp.com/gpg"
+      key_fingerprint: "D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
+
+packages:
+  system:
+    install:
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - "age"
+      - "alacritty"
+      - "bridge-utils"
+      - "dconf-editor"
+      - "distrobox"
+      - "emacs-libvterm"
+      - "emacs-pgtk"
+      - "file-roller"
+      - "flatpak"
+      - "git"
+      - "gnome-shell-extension-appindicator"
+      - "gnome-shell-extension-autohidetopbar"
+      - "gnome-shell-extension-blur-my-shell"
+      - "gnome-shell-extension-gpaste"
+      - "gnome-shell-extension-gsconnect"
+      - "gnome-shell-extension-just-perfection"
+      - "gnome-shell-extension-light-style"
+      - "gnome-software-plugin-flatpak"
+      - "gnome-software-plugin-fwupd"
+      - "keyd"
+      - "libvirt-clients"
+      - "libvirt-daemon-system"
+      - "oathtool"
+      - "pavucontrol"
+      - "pcscd"
+      - "podman"
+      - "podman-compose"
+      - "pulseaudio-utils"
+      - "python3-apt"
+      - "python3-pip"
+      - "python3-psutil"
+      - "python3-venv"
+      - "qemu-kvm"
+      - "remmina"
+      - "remmina-plugin-rdp"
+      - "remmina-plugin-vnc"
+      - "scdaemon"
+      - "shotwell"
+      - "starship"
+      - name: "terraform"
+        repo: "hashicorp"
+      - "tmux"
+      - "vim"
+      - "virt-manager"
+      - "wget"
+      - "yubikey-personalization"
+      - "zsh"
+      - "zsh-autosuggestions"
+      - "zsh-syntax-highlighting"
+    remove:
+      - "*mozc*"
+      - "anthy"
+      - "fcitx5"
+      - "fonts-firacode"  # managed by brew
+      - "gnome-tour"
+      - "goldendict-ng"
+      - "libreoffice*"
+      - "thunderbird"
+      - "xiterm*"
+
+users:
+  - name: "${user}"
+    shell: "/usr/bin/zsh"
+    groups:
+      - "sudo"
+      - "kvm"
+      - "keyd"
+      - name: "libvirt"
+        requires:
+          - "packages.system:libvirt-daemon-system"
+
+services:
+  keyd:
+    enabled: true
+    running: true
+    requires:
+      - "files:/etc/keyd/default.conf"
+  libvirtd:
+    enabled: true
+    package: "libvirt-daemon-system"
+
+files:
+  user:
+    files/zsh/zshrc: "~/.zshrc"
+    files/alacritty/: "~/.config/alacritty/"
+    files/git/gitconfig.tmpl:
+      dest: "~/.gitconfig"
+      method: "template"
+  system:
+    files/keyd/default.conf:
+      dest: "/etc/keyd/default.conf"
+      mode: "0644"
+      requires:
+        - "packages.system:keyd"
+      on_change: "systemctl restart keyd"

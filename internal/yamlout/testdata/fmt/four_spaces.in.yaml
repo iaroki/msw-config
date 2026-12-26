@@ -1,0 +1,14 @@
+---
+packages:
+    system:
+        install:
+        - git
+        - vim
+        remove:
+            - nano
+    flatpak:
+        install:
+            -   org.mozilla.firefox
+files:
+    user:
+        files/zsh/zshrc:    ~/.zshrc

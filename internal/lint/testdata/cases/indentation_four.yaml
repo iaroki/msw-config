@@ -1,0 +1,15 @@
+---
+root:
+    child:
+        - item
+        - key: value
+          other: value
+    list:
+    - not indented
+flow: [
+    a,
+    b
+  ]
+map: {
+    a: 1,
+  }

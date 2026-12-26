@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.demo" path="/org/gnome/shell/extensions/demo/">
+    <key name="panel-size" type="i">
+      <default>32</default>
+    </key>
+  </schema>
+</schemalist>

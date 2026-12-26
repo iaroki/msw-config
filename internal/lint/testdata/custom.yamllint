@@ -1,0 +1,47 @@
+---
+extends: relaxed
+rules:
+  braces:
+    min-spaces-inside: 1
+    max-spaces-inside: 1
+    min-spaces-inside-empty: 0
+    max-spaces-inside-empty: 0
+  brackets:
+    forbid: false
+    min-spaces-inside: 0
+    max-spaces-inside: 1
+  colons:
+    max-spaces-after: 2
+  comments:
+    min-spaces-from-content: 1
+    require-starting-space: true
+  document-start:
+    present: false
+  empty-lines:
+    max: 1
+    max-end: 1
+  hyphens:
+    max-spaces-after: 2
+  indentation:
+    spaces: 4
+    indent-sequences: false
+    check-multi-line-strings: true
+  line-length:
+    max: 40
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: false
+  quoted-strings:
+    quote-type: single
+    required: only-when-needed
+    extra-required:
+      - "^http"
+  truthy:
+    allowed-values:
+      - "yes"
+      - "no"
+      - "true"
+      - "false"
+    check-keys: true
+  key-duplicates:
+    forbid-duplicated-merge-keys: true

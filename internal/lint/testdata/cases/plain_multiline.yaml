@@ -1,0 +1,11 @@
+---
+description: this is a plain
+  scalar over lines
+  # a comment inside?
+next: "x"
+quoted: "this is a double quoted
+  string over lines"
+single: 'single quoted
+  over lines'
+escaped: "line one\
+  continued"

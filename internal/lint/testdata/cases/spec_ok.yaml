@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "spec"
+version: 1
+name: "debian"
+description: "Debian trixie laptop"
+
+match:
+  os: "linux"
+  distro: "debian"
+
+include:
+  - "layers/brew-cli.yaml"
+  - path: "layers/gnome.yaml"
+    when: { desktop: "gnome" }
+
+settings:
+  packages:
+    autoremove: true
+    apt_cache_ttl: 3600  # 1h
+  removal:
+    max_collateral: 5
+    protected:
+      - "gnome-core"
+      - "task-*-desktop"
+
+packages:
+  system:
+    install:
+      - "git"
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - name: "terraform"
+        repo: "hashicorp"
+        version: "1.9.*"
+        hold: true
+    remove: []
+  flatpak:
+    remove:
+      - "app.devsuite.Ptyxis"
+
+files:
+  user:
+    files/zsh/zshrc: "~/.zshrc"
+    files/git/gitconfig.tmpl:
+      dest: "~/.gitconfig"
+      method: "template"
+  system:
+    files/keyd/default.conf:
+      dest: "/etc/keyd/default.conf"
+      mode: "0644"
+      on_change: "systemctl restart keyd"

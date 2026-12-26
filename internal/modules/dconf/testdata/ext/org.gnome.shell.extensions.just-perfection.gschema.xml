@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.just-perfection" path="/org/gnome/shell/extensions/just-perfection/">
+    <key name="accessibility-menu" type="b">
+      <default>false</default>
+    </key>
+    <key name="activities-button" type="b">
+      <default>false</default>
+    </key>
+    <key name="animation" type="i">
+      <default>0</default>
+    </key>
+    <key name="clock-menu" type="b">
+      <default>false</default>
+    </key>
+    <key name="dash-icon-size" type="i">
+      <default>0</default>
+    </key>
+    <key name="keyboard-layout" type="b">
+      <default>false</default>
+    </key>
+    <key name="panel" type="b">
+      <default>false</default>
+    </key>
+    <key name="panel-in-overview" type="b">
+      <default>false</default>
+    </key>
+    <key name="power-icon" type="b">
+      <default>false</default>
+    </key>
+    <key name="ripple-box" type="b">
+      <default>false</default>
+    </key>
+    <key name="search" type="b">
+      <default>false</default>
+    </key>
+    <key name="show-apps-button" type="b">
+      <default>false</default>
+    </key>
+    <key name="startup-status" type="i">
+      <default>0</default>
+    </key>
+    <key name="theme" type="b">
+      <default>false</default>
+    </key>
+    <key name="window-demands-attention-focus" type="b">
+      <default>false</default>
+    </key>
+    <key name="window-picker-icon" type="b">
+      <default>false</default>
+    </key>
+    <key name="workspace" type="b">
+      <default>false</default>
+    </key>
+    <key name="workspace-popup" type="b">
+      <default>false</default>
+    </key>
+    <key name="workspaces-in-app-grid" type="b">
+      <default>false</default>
+    </key>
+  </schema>
+</schemalist>

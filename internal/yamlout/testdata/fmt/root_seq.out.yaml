@@ -1,0 +1,7 @@
+# list document
+---
+- name: "a"
+  value: 1
+- name: "b"
+- - "x"
+  - "y"

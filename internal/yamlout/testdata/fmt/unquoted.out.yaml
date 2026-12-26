@@ -1,0 +1,26 @@
+---
+kind: "spec"
+version: 1
+name: "debian"
+ratio: 1.5
+enabled: true
+disabled: false
+cap_true: true
+cap_false: false
+nothing: null
+tilde: ~
+empty:
+legacy_bool: "yes"
+legacy_off: "off"
+date: "2024-01-01"
+semver: "1.9.3"
+url: "https://apt.releases.hashicorp.com"
+path: "~/.zshrc"
+glob: "task-*-desktop"
+octal_str: "0644"
+hex: 0x1F
+quote_inside: "it's \"quoted\""
+backslash: "C:\\Users\\me"
+colon_space: "a: b"
+hash: "a #b"
+unicode: "Київ"

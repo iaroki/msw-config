@@ -1,0 +1,14 @@
+---
+a: yes  # yamllint disable-line rule:truthy
+b: yes
+# yamllint disable-line
+c: on    
+# yamllint disable rule:truthy rule:quoted-strings
+d: off
+e: plain
+# yamllint enable
+f: no
+# yamllint disable
+g: no
+# yamllint enable rule:truthy
+h: no

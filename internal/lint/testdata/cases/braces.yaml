@@ -1,0 +1,11 @@
+---
+empty: {}
+empty_spaced: { }
+tight: {a: 1}
+spaced: { a: 1 }
+wide: {   a: 1   }
+nested: { a: { b: 1 } }
+multi: {
+  a: 1,
+  b: 2
+}

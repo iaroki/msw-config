@@ -1,0 +1,9 @@
+---
+key: "value"   
+other: "x"  
+# tab after comment	
+list:
+  - "a" 
+
+  
+end: "z"

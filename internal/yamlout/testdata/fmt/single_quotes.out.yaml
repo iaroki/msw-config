@@ -1,0 +1,11 @@
+---
+simple: "value"
+apostrophe: "it's"
+doubles: "say \"hi\""
+backslash: "C:\\path\\n"
+empty: ""
+multi: "first second"
+list:
+  - "a"
+  - "b c"
+'quoted key': "v"

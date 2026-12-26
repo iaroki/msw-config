@@ -1,0 +1,19 @@
+---
+kind: "config"
+version: 1
+
+lint:
+  enforce: "warn"
+  engine: "builtin"
+  config: ".yamllint"
+
+removal:
+  max_collateral: 5
+  protected:
+    - "gnome-core"
+    - "sudo"
+    - "systemd"
+
+packages:
+  autoremove: true
+  apt_cache_ttl: 3600  # 1h

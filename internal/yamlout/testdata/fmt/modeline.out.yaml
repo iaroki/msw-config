@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=msw.schema.json
+---
+kind: "layer"
+version: 1

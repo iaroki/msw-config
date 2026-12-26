@@ -1,0 +1,10 @@
+---
+key: {
+  a: 1, b: [x,
+    y],
+  c: "z"
+}
+list: [ { a: 1 }, { b: 2 } ,
+  [ c, d ] ]
+odd: [a,b ,c]
+spaces_colon: {a : 1}

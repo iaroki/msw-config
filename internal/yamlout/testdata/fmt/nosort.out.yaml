@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../msw.schema.json
+---
+kind: "layer"
+packages:
+  brew:
+    taps:
+      - "homebrew/cask-fonts"
+      - "hashicorp/tap"
+    install:
+      - "ripgrep"
+      # editor
+      - "neovim"  # nvim
+      - name: "terraform-ls"
+        hold: true
+      - "just"
+      - "Lazygit"
+      - name: "pass"
+        when: { os: "darwin" }
+    remove:
+      - "zsh"
+      - "bash"
+  system:
+    install:
+      - "zsh"
+      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - "git"
+    exclude:
+      - "b*"
+      - "a*"
+  flatpak:
+    install: []
+other:
+  install:
+    - "z"
+    - "a"

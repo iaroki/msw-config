@@ -1,0 +1,10 @@
+---
+mode: 0644
+mode2: 0o644
+mode3: "0644"
+mode4: 0644foo
+zero: 0
+num: 0089
+eight: 08
+explicit_bad: 0o89
+tagged: !!int 0755

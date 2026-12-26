@@ -1,0 +1,48 @@
+# pre comment
+
+# second pre comment
+---  # on doc start
+
+key: [a, b]  # after flow list
+open: [  # after bracket
+  x,  # on x
+  # head of y
+  y
+  # foot inside flow
+]
+emptyc: [
+  # lonely
+]
+desc:
+  value on next line
+plain: first line
+  continued line  # after plain
+seq:
+- a
+- b
+# head of after_seq
+after_seq: 1
+dash_comment:
+  - # comment after dash
+    k: v
+  -
+    # head of k2
+    k2: v2
+  - &anc
+    k3: v3
+  - !tag
+    k4: v4
+blocks:
+  - run: |
+      echo 1
+    name: step
+  - |-
+    standalone
+quoted_keys:
+  "a b": 1
+  'c': 2
+  ? simple
+  : no
+alias_key:
+  base: &b 1
+  *b : one

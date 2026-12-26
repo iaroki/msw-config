@@ -1,0 +1,19 @@
+---
+include:
+- layers/brew-cli.yaml
+- path: layers/gnome.yaml
+  when:
+    desktop: gnome
+users:
+- name: ${user}
+  shell: /usr/bin/zsh
+  groups:
+  - sudo
+  - name: libvirt
+    requires:
+    - packages.system:libvirt-daemon-system
+matrix:
+  - - a
+    - b
+  -
+    - c

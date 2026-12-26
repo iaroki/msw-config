@@ -1,0 +1,26 @@
+# file header comment
+---
+# head of kind
+kind: spec # trailing on kind
+#no space comment
+
+# head of settings after blank
+settings:  # comment after colon
+  # head of packages
+  packages:
+    autoremove: true   # one
+    # foot of packages map
+  # foot of settings map
+list:
+  # head of first item
+  - a  # line on a
+  # between items
+  - b
+    # deeper foot of list
+nested:
+  - name: x  # on name
+    # head of other
+    other: y
+    # foot of item map
+  # foot of nested list
+# last root comment
