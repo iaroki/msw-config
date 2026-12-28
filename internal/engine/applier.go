@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ func (e *Engine) Apply(ctx context.Context, p *Plan, store *state.Store, prog Pr
 	}
 	if rt.Spec != nil && p.HasChanges() {
 		for _, h := range rt.Spec.Hooks.PreApply {
+			e.task("pre_apply: " + h)
 			if _, err := rt.Run.Run(ctx, runner.Cmd{Argv: []string{"sh", "-c", h}, Mutates: true, Stream: true}); err != nil {
 				return rep, fmt.Errorf("pre_apply hook: %w", err)
 			}
@@ -97,6 +99,7 @@ func (e *Engine) Apply(ctx context.Context, p *Plan, store *state.Store, prog Pr
 	}
 	if rt.Spec != nil && rep.Applied > 0 {
 		for _, h := range rt.Spec.Hooks.PostApply {
+			e.task("post_apply: " + h)
 			if _, err := rt.Run.Run(ctx, runner.Cmd{Argv: []string{"sh", "-c", h}, Mutates: true, Stream: true}); err != nil {
 				rep.Notices = append(rep.Notices, fmt.Sprintf("post_apply hook failed: %v", err))
 			}
@@ -145,6 +148,7 @@ func (e *Engine) runWave(ctx context.Context, p *Plan, wave []resource.Address, 
 		if failed[h.Source] {
 			continue
 		}
+		e.task("on_change: " + h.Cmd)
 		if _, err := e.RT.Run.Run(ctx, runner.Cmd{Argv: []string{"sh", "-c", h.Cmd}, Sudo: h.Sudo, Mutates: true}); err != nil {
 			rep.Results = append(rep.Results, resource.Result{Addr: h.Source, Err: fmt.Errorf("on_change %q: %w", h.Cmd, err)})
 			rep.Failed++
@@ -205,6 +209,7 @@ func (e *Engine) runBatch(ctx context.Context, m modules.Module, batch []*resour
 	if len(ready) == 0 {
 		return
 	}
+	e.task(batchTask(ready))
 	byAddr := map[resource.Address]resource.Result{}
 	for _, r := range m.Apply(ctx, rt, ready) {
 		byAddr[r.Addr] = r
@@ -243,4 +248,27 @@ func (e *Engine) record(c *resource.Change, r resource.Result, failed map[resour
 	if prog != nil {
 		prog.Done(c, r)
 	}
+}
+
+// batchTask names a batch for the progress line: "packages.system: install git, htop, vim +2".
+func batchTask(cs []*resource.Change) string {
+	label := func(c *resource.Change) string {
+		if c.Label != "" {
+			return c.Label
+		}
+		return string(c.Action)
+	}
+	out := cs[0].Addr.Module + ": "
+	if !slices.ContainsFunc(cs, func(c *resource.Change) bool { return label(c) != label(cs[0]) }) {
+		out += label(cs[0]) + " "
+	}
+	ids := make([]string, 0, 3)
+	for _, c := range cs[:min(len(cs), 3)] {
+		ids = append(ids, c.Addr.ID)
+	}
+	out += strings.Join(ids, ", ")
+	if len(cs) > 3 {
+		out += fmt.Sprintf(" +%d", len(cs)-3)
+	}
+	return out
 }

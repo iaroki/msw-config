@@ -790,3 +790,50 @@ func TestExampleFedora(t *testing.T) {
 		t.Fatalf("release url: %s", got)
 	}
 }
+
+func TestFileSourceEnv(t *testing.T) {
+	dotfiles := writeFiles(t, map[string]string{"zshrc": "x", "nvim/init.lua": "y"})
+	dir := writeFiles(t, map[string]string{"s.yaml": "---\nkind: \"spec\"\nversion: 1\nfiles:\n  user:\n    $DOTS/zshrc: \"~/.zshrc\"\n    ${env.DOTS}/nvim/: \"~/.config/nvim/\"\n"})
+	env := func(k string) (string, bool) {
+		if k == "DOTS" {
+			return dotfiles, true
+		}
+		return "", false
+	}
+	s, err := Load(context.Background(), filepath.Join(dir, "s.yaml"), Options{Facts: debianFacts, Env: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := s.Files.User[filepath.Join(dotfiles, "zshrc")]; !ok || e.Src.Path != filepath.Join(dotfiles, "zshrc") {
+		t.Errorf("$DOTS source: %+v", s.Files.User)
+	}
+	if e, ok := s.Files.User[filepath.Join(dotfiles, "nvim")+"/"]; !ok || e.Src.Path != filepath.Join(dotfiles, "nvim") {
+		t.Errorf("${env.DOTS} directory source: %+v", s.Files.User)
+	}
+	if is := Validate(s, debianFacts); is.HasErrors() {
+		t.Fatal(is.Err())
+	}
+
+	for src, want := range map[string]string{
+		"$MISSING/x":        "environment variable MISSING is not set",
+		"${env.MISSING}/x":  "environment variable MISSING is not set",
+		"${env.}/x":         "empty ${env.}",
+		"$DOTS/a$$b/c":      "",
+		"$DOTS/a$-b/$1":     "",
+		"files/${name}/${x": "",
+	} {
+		got, err := expandEnv(src, env)
+		switch {
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("expandEnv(%q) = %q, %v; want error %q", src, got, err, want)
+		case want == "" && err != nil:
+			t.Errorf("expandEnv(%q): %v", src, err)
+		}
+	}
+	if got, _ := expandEnv("$DOTS/a$$b/$-c", env); got != dotfiles+"/a$b/$-c" {
+		t.Errorf("escapes: %q", got)
+	}
+	if got, _ := expandEnv("files/${name}/${DOTS}/${x", env); got != "files/${name}/${DOTS}/${x" {
+		t.Errorf("other ${...} is literal: %q", got)
+	}
+}

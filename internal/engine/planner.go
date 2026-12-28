@@ -33,6 +33,8 @@ type Engine struct {
 	Modules []modules.Module
 	State   *state.State
 	Opts    Options
+	// Task, when set, hears what plan and apply are doing, for a progress line.
+	Task func(task string)
 
 	owner map[string]modules.Module
 }
@@ -104,6 +106,12 @@ func (e *Engine) Graph(ctx context.Context) (*Plan, error) { return e.plan(ctx, 
 func (e *Engine) Plan(ctx context.Context) (*Plan, error) { return e.plan(ctx, false) }
 
 func (e *Engine) moduleFor(addrModule string) modules.Module { return e.owner[addrModule] }
+
+func (e *Engine) task(t string) {
+	if e.Task != nil {
+		e.Task(t)
+	}
+}
 
 func (e *Engine) rank(a resource.Address) int {
 	if m := e.moduleFor(a.Module); m != nil {
@@ -332,6 +340,7 @@ func (e *Engine) plan(ctx context.Context, graphOnly bool) (*Plan, error) {
 		if q == nil {
 			continue
 		}
+		e.task("observing " + m.Name())
 		obs, err := m.Observe(ctx, rt, q)
 		if err != nil {
 			return nil, fmt.Errorf("observe %s: %w", m.Name(), err)
@@ -389,6 +398,9 @@ func (e *Engine) plan(ctx context.Context, graphOnly bool) (*Plan, error) {
 	}
 	for _, m := range mods {
 		addrs := byModule[m]
+		if len(addrs) > 0 {
+			e.task("planning " + m.Name())
+		}
 		resource.SortAddresses(addrs)
 		for _, a := range addrs {
 			st, inState := inv.State[a]
@@ -430,6 +442,7 @@ func (e *Engine) plan(ctx context.Context, graphOnly bool) (*Plan, error) {
 	for _, m := range mods {
 		if cs := pending[m]; len(cs) > 0 {
 			modules.SortChanges(cs)
+			e.task("checking " + m.Name())
 			if err := m.Preflight(ctx, rt, cs); err != nil {
 				return p, fmt.Errorf("%s: %w", m.Name(), err)
 			}

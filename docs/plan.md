@@ -1154,6 +1154,7 @@ output:
   color: "auto"  # auto | always | never
   show_unchanged: false
   timestamps: false
+  progress: true  # spinner with the running task on a terminal
 
 log:
   enabled: true

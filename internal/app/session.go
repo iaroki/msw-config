@@ -111,6 +111,8 @@ type Session struct {
 	Hooks      *Hooks
 	// Prompt asks questions in interactive mode; nil in auto mode.
 	Prompt *ui.Prompter
+	// Status is the progress line on a terminal; nil elsewhere or with output.progress off.
+	Status *ui.Status
 
 	sys      System
 	errw     io.Writer
@@ -202,9 +204,13 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	if c.Secrets.RequireEncrypted {
 		s.Issues = append(s.Issues, spec.CheckEncrypted(sp)...)
 	}
+	if c.Output.Progress && ui.IsTerminal(o.Err) {
+		s.Status = ui.NewStatus(o.Err, c.Output.Color == "always" || c.Output.Color == "auto" && os.Getenv("NO_COLOR") == "")
+		s.errw = s.Status.Writer(o.Err)
+	}
 	s.setupLog()
 	if interactive(c, f, o.In, o.Out) {
-		s.Prompt = &ui.Prompter{Ctx: ctx, In: o.In, Out: o.Err}
+		s.Prompt = &ui.Prompter{Ctx: ctx, In: o.In, Out: o.Err, Hold: s.Status.Hold}
 	}
 	if err := s.collectSkips(); err != nil {
 		return err
@@ -402,7 +408,7 @@ func specRef(f Flags, c config.Config, host string, dec config.Decrypt) (string,
 		return host + ".yaml", nil
 	}
 	tried = append(tried, host+".yaml")
-	return "", fmt.Errorf("no spec for host %q (tried %s); pass -s <spec>, set MSW_SPEC, add specs.%s to %s, map it under machines in msw.yaml, or rename the spec to %s.yaml with msw spec mv",
+	return "", fmt.Errorf("no spec for host %q (tried %s); pass -s <spec>, set MSW_SPEC, add specs.%s to %s, map it under machines in msw.yaml, or rename the spec with msw spec mv <spec> %s",
 		host, strings.Join(tried, ", "), host, config.UserConfigPath(f.Config, os.Getenv), host)
 }
 
@@ -622,6 +628,7 @@ func (s *Session) buildRuntime() {
 		Secrets:     s.Hooks.secrets,
 		HTTP:        &http.Client{Timeout: 2 * time.Minute},
 		Materialize: s.Hooks.Resolver.Materialize,
+		Hold:        s.Status.Hold,
 		Binary: func(name string) (string, error) {
 			b, err := c.ResolveBinary(name, os.Getenv)
 			return b.Path, err
@@ -635,7 +642,7 @@ func (s *Session) buildRuntime() {
 	if st == nil {
 		st = state.New(filepath.Base(s.SpecPath))
 	}
-	s.Engine = &engine.Engine{RT: rt, Modules: all.Modules(), State: st, Opts: engine.Options{Targets: s.Targets, Skips: s.skipSels, SkipOrigins: s.Skips, NoDeps: s.Flags.NoDeps}}
+	s.Engine = &engine.Engine{RT: rt, Modules: all.Modules(), State: st, Opts: engine.Options{Targets: s.Targets, Skips: s.skipSels, SkipOrigins: s.Skips, NoDeps: s.Flags.NoDeps}, Task: s.Status.Task}
 }
 
 // Interactive reports whether prompts are allowed.
@@ -669,6 +676,7 @@ func (s *Session) Plan(ctx context.Context) (*engine.Plan, error) {
 	if s.Issues.HasErrors() {
 		return nil, s.Issues.Err()
 	}
+	s.Status.Task("checking style")
 	lintIssues := s.Lint(ctx)
 	if lintIssues.HasErrors() {
 		return nil, fmt.Errorf("lint.enforce is error and the spec has style problems:\n%w", lintIssues.Err())

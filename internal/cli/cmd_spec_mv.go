@@ -25,25 +25,21 @@ import (
 
 func newSpecMvCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
-		Use:     "mv [from] [to]",
+		Use:     "mv <from> <to>",
 		Aliases: []string{"rename"},
 		Short:   "Rename a spec and its state file, and update the config entries that point at them",
-		Long: "from defaults to the spec msw finds for this machine, and to to this machine's hostname, so msw then finds the spec by hostname. " +
+		Long: "from is a spec name or path, to the new name without a directory. " +
 			"The spec stays in its directory, so its includes still resolve; files tracked by git move with git mv. " +
-			"name: follows when it matched the file name, and so do machines entries in msw.yaml and specs.*, state_paths.<name> and skip.<hostname> in the user config. " +
+			"name: follows when it matched the file name, and so do machines entries in msw.yaml and specs.* and state_paths.<name> in the user config; " +
+			"skip.<hostname> follows only when to is this machine's hostname. " +
 			"--dry-run lists the changes and makes none.",
-		Args: cobra.MaximumNArgs(2),
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			from, err := specEditTarget(cmd, g, args[:min(len(args), 1)])
+			from, err := specEditTarget(cmd, g, args[:1])
 			if err != nil {
 				return err
 			}
-			host := g.facts(cmd).Hostname
-			to := host
-			if len(args) == 2 {
-				to = args[1]
-			}
-			mv, err := planSpecMove(cmd.Context(), g, from, to, host)
+			mv, err := planSpecMove(cmd.Context(), g, from, args[1], g.facts(cmd).Hostname)
 			if err != nil {
 				return err
 			}

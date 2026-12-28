@@ -79,7 +79,9 @@ type Prompter struct {
 	Ctx context.Context
 	In  io.Reader
 	Out io.Writer
-	r   *bufio.Reader
+	// Hold, when set, hides the progress line while a question waits.
+	Hold func() (release func())
+	r    *bufio.Reader
 }
 
 // Input asks for one line; end of input counts as an empty answer.
@@ -93,6 +95,9 @@ func (p *Prompter) Input(prompt string) (string, error) {
 	}
 	if p.r == nil {
 		p.r = bufio.NewReader(p.In)
+	}
+	if p.Hold != nil {
+		defer p.Hold()()
 	}
 	fmt.Fprint(p.Out, prompt)
 	type answer struct {

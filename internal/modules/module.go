@@ -172,6 +172,8 @@ type Runtime struct {
 	Binary func(name string) (string, error)
 	// Materialize fetches a remote file source to disk if needed.
 	Materialize func(ctx context.Context, loc spec.Loc) error
+	// Hold, when set, hides the progress line while a module talks to the user.
+	Hold func() (release func())
 
 	mu       sync.Mutex
 	shared   map[string]any

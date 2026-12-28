@@ -60,6 +60,7 @@ var keys = []keyDef{
 	{path: "output.color", typ: tString, scopes: ScopeUser, def: "auto", enum: []string{"auto", "always", "never"}},
 	{path: "output.show_unchanged", typ: tBool, scopes: ScopeUser, def: false},
 	{path: "output.timestamps", typ: tBool, scopes: ScopeUser, def: false},
+	{path: "output.progress", typ: tBool, scopes: ScopeUser, def: true},
 	{path: "log.enabled", typ: tBool, scopes: ScopeUser, def: true},
 	{path: "log.dir", typ: tString, scopes: ScopeUser, dirDef: func(getenv func(string) string) string { return filepath.Join(stateHome(getenv), "logs") }},
 	{path: "log.level", typ: tString, scopes: ScopeUser, def: "debug", enum: []string{"error", "warn", "info", "debug", "trace"}},
@@ -131,6 +132,8 @@ type Output struct {
 	Color         string `json:"color"`
 	ShowUnchanged bool   `json:"show_unchanged"`
 	Timestamps    bool   `json:"timestamps"`
+	// Progress shows the running task on a terminal during plan and apply.
+	Progress bool `json:"progress"`
 }
 
 type Log struct {

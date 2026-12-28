@@ -347,6 +347,9 @@ func (m *Mod) resolve(rt *modules.Runtime, d *Data, b *body, live *liveFile) (st
 	if rt.Opts.Prompt == nil {
 		return "", fmt.Errorf("%s was edited locally and its source changed, and there is no terminal to ask; use --on-conflict", d.Dest)
 	}
+	if rt.Hold != nil {
+		defer rt.Hold()()
+	}
 	options := []string{"overwrite", "keep", "diff"}
 	if live.Exists && !live.Link && pullable(rt, d) == nil {
 		options = append(options, "pull")

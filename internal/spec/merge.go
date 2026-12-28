@@ -36,7 +36,7 @@ func (l *loader) finish(root *File) (*Spec, error) {
 	trees := make([]*ytree.Node, len(l.order))
 	for i, f := range l.order {
 		trees[i] = f.Tree.Clone()
-		if err := prepare(trees[i], f, l.opts.Facts, sources); err != nil {
+		if err := prepare(trees[i], f, l.opts, sources); err != nil {
 			return nil, err
 		}
 	}
@@ -90,7 +90,8 @@ func (l *loader) finish(root *File) (*Spec, error) {
 
 // prepare filters one file's tree by conditions, resolves per-distro names and
 // rewrites files sources so they no longer depend on the declaring file.
-func prepare(t *ytree.Node, f *File, fx facts.Facts, sources map[string]Loc) error {
+func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error {
+	fx := opts.Facts
 	for _, k := range []string{"kind", "version", "include", "when"} {
 		t.Delete(k)
 	}
@@ -144,7 +145,7 @@ func prepare(t *ytree.Node, f *File, fx facts.Facts, sources map[string]Loc) err
 				return err
 			}
 			for _, e := range scope.Value.Entries {
-				loc, err := resolveSource(f, e.Key)
+				loc, err := resolveSource(f, e.Key, opts.Env)
 				if err != nil {
 					return ytree.Errorf(e.KeyPos, "%v", err)
 				}
@@ -221,16 +222,24 @@ func filterMap(m *ytree.Node, fx facts.Facts) error {
 }
 
 // resolveSource turns a files source key into a location; its Display is the stable merge key.
-func resolveSource(f *File, src string) (Loc, error) {
+// A local source may use $VAR and ${env.VAR}.
+func resolveSource(f *File, src string, env func(string) (string, bool)) (Loc, error) {
 	var loc Loc
 	if f.Loc.Remote != nil {
+		if p, err := expandEnv(src, func(string) (string, bool) { return "", true }); err != nil || p != src {
+			return Loc{}, fmt.Errorf("%s is remote and cannot use environment variables in the source %q", f.Loc.Display, src)
+		}
 		rel, err := snapshotRel(&f.Loc, src)
 		if err != nil {
 			return Loc{}, err
 		}
 		loc = snapshotLoc(&f.Loc, rel)
 	} else {
-		p := ExpandHome(src)
+		p, err := expandEnv(src, env)
+		if err != nil {
+			return Loc{}, err
+		}
+		p = filepath.Clean(ExpandHome(p))
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(filepath.Dir(f.Loc.Path), p)
 		}
@@ -501,4 +510,57 @@ func applyExcludes(t *ytree.Node) {
 		}
 		inst.Items = kept
 	}
+}
+
+// expandEnv replaces $VAR and ${env.VAR} with environment variables; "$$" is a literal "$".
+// Any other ${...} stays as written, since map keys are not interpolated.
+func expandEnv(s string, env func(string) (string, bool)) (string, error) {
+	if !strings.Contains(s, "$") {
+		return s, nil
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' || i+1 == len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		var name string
+		switch c := s[i+1]; {
+		case c == '$':
+			b.WriteByte('$')
+			i++
+			continue
+		case c == '{':
+			end := strings.IndexByte(s[i:], '}')
+			ref, ok := "", false
+			if end >= 0 {
+				ref, ok = strings.CutPrefix(strings.TrimSpace(s[i+2:i+end]), "env.")
+			}
+			if !ok {
+				b.WriteByte('$')
+				continue
+			}
+			name = ref
+			i += end
+		case c == '_' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z':
+			j := i + 1
+			for j < len(s) && (s[j] == '_' || 'a' <= s[j] && s[j] <= 'z' || 'A' <= s[j] && s[j] <= 'Z' || '0' <= s[j] && s[j] <= '9') {
+				j++
+			}
+			name = s[i+1 : j]
+			i = j - 1
+		default:
+			b.WriteByte('$')
+			continue
+		}
+		if name == "" {
+			return "", fmt.Errorf("empty ${env.} in %q", s)
+		}
+		v, ok := env(name)
+		if !ok {
+			return "", fmt.Errorf("environment variable %s is not set (source %q)", name, s)
+		}
+		b.WriteString(v)
+	}
+	return b.String(), nil
 }

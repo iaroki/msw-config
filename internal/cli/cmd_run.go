@@ -26,7 +26,9 @@ import (
 
 // plan runs the planner; on a planning error it shows the partial plan before returning the error.
 func plan(cmd *cobra.Command, s *app.Session) (*engine.Plan, error) {
+	s.Status.Begin()
 	p, err := s.Plan(cmd.Context())
+	s.Status.End()
 	if err != nil {
 		if p != nil && s.Config.Config.Output.Format != "json" {
 			ui.RenderPartial(cmd.OutOrStdout(), p, styleFor(s, cmd.OutOrStdout()))
@@ -335,7 +337,11 @@ func applyPlan(cmd *cobra.Command, s *app.Session, p *engine.Plan, only map[reso
 	if s.Flags.DryRun {
 		store = nil
 	}
+	start := time.Now()
+	s.Status.Begin()
 	rep, err := s.Engine.Apply(ctx, p, store, progress(cmd, s), only)
+	s.Status.End()
+	took := ui.FormatDuration(time.Since(start))
 	if err != nil {
 		return err
 	}
@@ -350,7 +356,7 @@ func applyPlan(cmd *cobra.Command, s *app.Session, p *engine.Plan, only map[reso
 	case s.Flags.DryRun:
 		fmt.Fprintf(resultOut(cmd, s), "Dry run complete: %d change(s) shown, nothing changed.\n", rep.Applied)
 	default:
-		fmt.Fprintf(resultOut(cmd, s), "%s complete: %d applied, %d failed, %d skipped.\n", verb, rep.Applied, rep.Failed, rep.Skipped)
+		fmt.Fprintf(resultOut(cmd, s), "%s complete: %d applied, %d failed, %d skipped in %s.\n", verb, rep.Applied, rep.Failed, rep.Skipped, took)
 		hostnameHint(cmd, s, rep)
 	}
 	return nil
@@ -381,7 +387,7 @@ func hostnameHint(cmd *cobra.Command, s *app.Session, rep *engine.Report) {
 			}
 		}
 	}
-	fmt.Fprintf(w, "note: the hostname is now %s and msw finds specs by hostname; rename the spec with \"msw spec mv %s\" or map it under machines in msw.yaml\n", host, s.SpecPath)
+	fmt.Fprintf(w, "note: the hostname is now %s and msw finds specs by hostname; rename the spec with \"msw spec mv %s %s\" or map it under machines in msw.yaml\n", host, s.SpecPath, host)
 }
 
 func newCheckCmd(g *globals) *cobra.Command {

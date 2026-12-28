@@ -129,14 +129,14 @@ msw decrypts `msw.yaml` in memory, so every command run in that repo then needs 
 
 When an apply changes `system.hostname` and the spec can no longer be found by the new hostname, msw prints what to change: the `machines` entry, or a rename.
 
-`msw spec mv [from] [to]` renames a spec and its state file, so they match a new hostname:
+`msw spec mv <from> <to>` renames a spec and its state file. Both names are required:
 
 ```bash
-msw spec mv www                 # www.yaml -> <hostname>.yaml, www.state.yaml -> <hostname>.state.yaml
+msw spec mv www home            # www.yaml -> home.yaml, www.state.yaml -> home.state.yaml
 msw spec mv www home --dry-run  # list the changes only
 ```
 
-`from` defaults to the spec msw finds for this machine and `to` to the hostname. The spec stays in its directory, so its includes still resolve. Files that git tracks move with `git mv`. The state backups move too. `name:` follows when it matched the file name. The command also updates `machines` entries in a plaintext `msw.yaml`, and `specs.*`, `state_paths.<name>` and `skip.<hostname>` in the user config. For an encrypted `msw.yaml`, it prints the edit to make with `msw secret edit`.
+`from` is a spec name or path; `to` is the new name, without a directory. The spec stays in its directory, so its includes still resolve. Files that git tracks move with `git mv`. The state backups move too. `name:` follows when it matched the file name. The command also updates `machines` entries in a plaintext `msw.yaml`, and `specs.*` and `state_paths.<name>` in the user config. `skip.<hostname>` follows only when `to` is this machine's hostname. For an encrypted `msw.yaml`, it prints the edit to make with `msw secret edit`.
 
 On a fresh machine where Homebrew or Flatpak are missing, `msw bootstrap` installs only the package managers and Flatpak remotes, so you can check the full plan afterwards.
 
@@ -403,6 +403,7 @@ files:
 ```
 
 - The key is the source path, relative to the file that declares it, so layers carry their own files. The short form is `source: "dest"`.
+- A source can also be absolute, start with `~/`, or use environment variables: `$HOME/dotfiles/zshrc`, `${env.XDG_CONFIG_HOME}/nvim/`. An unset variable is an error and `$$` is a literal `$`. Any other `${...}` stays as written, because keys are not interpolated. Remote specs accept only relative sources.
 - `method`: `copy` (default), `symlink`, or `template` (Go `text/template` with `.Vars`, `.Facts`, `.Env` and `{{ secret "name" }}`).
 - A directory source manages every file in it; `ignore:` adds glob exclusions.
 - `user` files are written as you; `system` files through sudo, with `mode`, `owner` and `group`.
@@ -476,6 +477,8 @@ msw apply --update              # upgrade first, then converge
 ```
 
 Plan output marks each change: `+` create, `~` change, `-` remove, `=` adopt, `!` drift repair, `x` blocked or failed. Hidden reasons (dependencies, collateral removals, pins) are printed under the line.
+
+**Progress:** on a terminal, `plan`, `apply`, `check` and `refresh` keep a line at the bottom with a spinner, the running step (`observing packages.system`, `packages.system: install git, htop +3`, `on_change: systemctl restart keyd`) and its elapsed time. `apply` ends with the total time: `Apply complete: 4 applied, 0 failed, 0 skipped in 1m12s.` Set `output.progress: false` in the user config (or `MSW_OUTPUT_PROGRESS=false`) to turn the line off.
 
 **Interactive mode** is the default on a terminal. `apply` asks `Apply N changes? [y/N/s]`; `s` lets you pick changes by number (`1,3-5`), and their dependencies are added back. It also asks about file conflicts, collateral removals and downgrades.
 

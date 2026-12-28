@@ -48,7 +48,7 @@ func resultOut(cmd *cobra.Command, s *app.Session) io.Writer {
 func progress(cmd *cobra.Command, s *app.Session) *ui.Progress {
 	c := s.Config.Config.Output
 	w := cmd.ErrOrStderr()
-	return &ui.Progress{W: w, Style: styleFor(s, w), Quiet: c.Level == "warn" || c.Level == "error", Timestamps: c.Timestamps}
+	return &ui.Progress{W: s.Status.Writer(w), Style: styleFor(s, w), Quiet: c.Level == "warn" || c.Level == "error", Timestamps: c.Timestamps}
 }
 
 func blocked(n int) error {

@@ -74,7 +74,7 @@ func (s *Session) acquire(ctx context.Context) (func(), error) {
 func (s *Session) privilege() *runner.Privilege {
 	if s.priv == nil {
 		c := s.Config.Config.Privilege
-		s.priv = &runner.Privilege{Method: c.Method, Keepalive: time.Duration(c.Keepalive) * time.Second, Interactive: s.Interactive()}
+		s.priv = &runner.Privilege{Method: c.Method, Keepalive: time.Duration(c.Keepalive) * time.Second, Interactive: s.Interactive(), Hold: s.Status.Hold}
 	}
 	return s.priv
 }

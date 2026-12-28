@@ -261,6 +261,17 @@ func TestAcc3Variables(t *testing.T) {
 			t.Fatalf("~/.out = %q", got)
 		}
 	})
+	t.Run("env-source", func(t *testing.T) {
+		e := newAcc(t)
+		e.write("dotfiles/zshrc", "from env\n")
+		t.Setenv("MSW_T3_DOTS", filepath.Join(e.dir, "dotfiles"))
+		sp := e.spec("files:\n  user:\n    \"$MSW_T3_DOTS/zshrc\": \"~/.zshrc\"\n")
+		e.mustApply(sp)
+		if got := e.read("~/.zshrc"); got != "from env\n" {
+			t.Fatalf("~/.zshrc = %q", got)
+		}
+		e.converged(sp)
+	})
 	t.Run("unknown", func(t *testing.T) {
 		e := newAcc(t)
 		out, code := e.run("validate", "-s", e.spec(pkgs("${nope}")))

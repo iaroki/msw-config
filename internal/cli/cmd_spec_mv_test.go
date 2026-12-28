@@ -32,14 +32,17 @@ func TestSpecMvToHostname(t *testing.T) {
 	if out, code := e.run("plan"); code != 1 || !strings.Contains(out, "msw spec mv") {
 		t.Fatalf("discovery before the rename: %d\n%s", code, out)
 	}
-	out, code := e.run("spec", "mv", "www", "--dry-run")
+	if out, code := e.run("spec", "mv", "www"); code != 1 || !strings.Contains(out, "accepts 2 arg(s)") {
+		t.Fatalf("spec mv without a target name: %d\n%s", code, out)
+	}
+	out, code := e.run("spec", "mv", "www", "newname", "--dry-run")
 	if code != 0 || !strings.Contains(out, "Would rename "+sp+" to newname.yaml") || !strings.Contains(out, "Would update specs.laptop, skip.www (now skip.newname)") {
 		t.Fatalf("dry run: %d\n%s", code, out)
 	}
 	if !exists(sp) || exists(filepath.Join(e.dir, "newname.yaml")) {
 		t.Fatal("dry run changed files")
 	}
-	out, code = e.run("spec", "mv", "www")
+	out, code = e.run("spec", "mv", "www", "newname")
 	if code != 0 {
 		t.Fatalf("spec mv: %d\n%s", code, out)
 	}
@@ -63,7 +66,7 @@ func TestSpecMvToHostname(t *testing.T) {
 	if out, code := e.run("plan", "--detailed-exitcode"); code != 0 || !strings.Contains(out, "No changes") {
 		t.Fatalf("plan after the rename: %d\n%s", code, out)
 	}
-	if out, code := e.run("spec", "mv", "newname"); code != 1 || !strings.Contains(out, "is already named newname") {
+	if out, code := e.run("spec", "mv", "newname", "newname"); code != 1 || !strings.Contains(out, "is already named newname") {
 		t.Fatalf("rename onto itself: %d\n%s", code, out)
 	}
 	if out, code := e.run("spec", "mv", "newname", "../x"); code != 1 || !strings.Contains(out, "not a spec name") {
@@ -179,7 +182,7 @@ func TestHostnameChangeHint(t *testing.T) {
 	a := newAcc(t)
 	userConfig(t, a.env, "")
 	sp := a.write("debian.yaml", "---\nkind: \"spec\"\nversion: 1\nsystem:\n  hostname: \"work\"\n")
-	if out := a.mustApply(sp); !strings.Contains(out, "note: the hostname is now work and msw finds specs by hostname; rename the spec with \"msw spec mv "+sp+"\"") {
+	if out := a.mustApply(sp); !strings.Contains(out, "note: the hostname is now work and msw finds specs by hostname; rename the spec with \"msw spec mv "+sp+" work\"") {
 		t.Fatalf("no hint:\n%s", out)
 	}
 	a.write("msw.yaml", "---\nkind: \"config\"\nversion: 1\nmachines:\n  debian:\n    hostname: \"debian\"\n")

@@ -189,6 +189,8 @@ type Privilege struct {
 	Keepalive time.Duration
 	// Interactive lets Acquire ask for the password on the terminal; otherwise it only checks that none is needed.
 	Interactive bool
+	// Hold, when set, hides the progress line while the password prompt owns the terminal.
+	Hold func() (release func())
 
 	mu   sync.Mutex
 	done bool
@@ -233,6 +235,9 @@ func (p *Privilege) acquire(ctx context.Context) error {
 	}
 	cmd := exec.CommandContext(ctx, t, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if p.Hold != nil {
+		defer p.Hold()()
+	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s %s: %w", t, args[0], err)
 	}
