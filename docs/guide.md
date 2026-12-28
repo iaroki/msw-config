@@ -69,15 +69,17 @@ msw init ~/workstation
 cd ~/workstation
 ```
 
-`init` writes:
+`init` asks for the spec name; the default is the hostname, and `--name` sets it without asking. It writes:
 
 | File | Purpose |
 |---|---|
-| `<hostname>.yaml` | the spec for this machine, with a `match:` for its OS |
+| `<name>.yaml` | the spec for this machine, with a `match:` for its OS |
 | `layers/base.yaml` | a starter layer the spec includes |
 | `files/` | sources for managed files |
-| `msw.yaml` | repo config: lint, removal policy, state encryption |
-| `.yamllint`, `.sops.yaml`, `.gitignore` | lint rules, SOPS recipients, ignores |
+| `msw.yaml` | repo config: lint, removal policy, state encryption, and `machines.<name>.hostname` for this machine |
+| `.yamllint`, `.sops.yaml`, `.gitignore` | lint rules, SOPS recipients (with a rule that encrypts only the hostnames in `msw.yaml`), ignores |
+
+Run `init` again on another machine to add its spec and `machines` entry to the same repo.
 | `msw.schema.json` | JSON schema for editor completion |
 
 If you already have a configured machine, import what you installed instead of typing it:
@@ -101,7 +103,40 @@ msw plan
 msw apply
 ```
 
-msw finds the spec from `-s <path|url>`, then `MSW_SPEC`, then `specs.<hostname>` in the user config, then `<repo>/<hostname>.yaml` (with `repo:` from the user config), then `./<hostname>.yaml`.
+msw finds the spec from `-s <path|url>`, then `MSW_SPEC`, then `specs.<hostname>` in the user config, then the `machines` entry for the hostname in `msw.yaml`, then `<repo>/<hostname>.yaml` (with `repo:` from the user config), then `./<hostname>.yaml`. For `machines`, msw reads the `msw.yaml` of `repo:`, then the one of the working directory (both found by walking up to the git root).
+
+### Machines and spec names
+
+Several machines can share one repo and its `msw.yaml`. `machines` maps each hostname to a spec, so a spec can keep its name when the hostname changes:
+
+```yaml
+machines:
+  home:                       # home.yaml, state in home.state.yaml
+    hostname: "www"
+  work:
+    hostname: "dukebook"
+    spec: "hosts/work.yaml"   # default: <name>.yaml next to msw.yaml
+```
+
+The hostname is a value, not a key, because SOPS encrypts values only. To hide the hostnames, encrypt `msw.yaml` with the `.sops.yaml` rule from `msw init` (`path_regex: "(^|/)msw\\.yaml$"`, `encrypted_regex: "^hostname$"`):
+
+```bash
+msw secret encrypt msw.yaml --in-place
+msw secret edit msw.yaml        # later changes; msw config set --repo refuses an encrypted msw.yaml
+```
+
+msw decrypts `msw.yaml` in memory, so every command run in that repo then needs your age key.
+
+When an apply changes `system.hostname` and the spec can no longer be found by the new hostname, msw prints what to change: the `machines` entry, or a rename.
+
+`msw spec mv [from] [to]` renames a spec and its state file, so they match a new hostname:
+
+```bash
+msw spec mv www                 # www.yaml -> <hostname>.yaml, www.state.yaml -> <hostname>.state.yaml
+msw spec mv www home --dry-run  # list the changes only
+```
+
+`from` defaults to the spec msw finds for this machine and `to` to the hostname. The spec stays in its directory, so its includes still resolve. Files that git tracks move with `git mv`. The state backups move too. `name:` follows when it matched the file name. The command also updates `machines` entries in a plaintext `msw.yaml`, and `specs.*`, `state_paths.<name>` and `skip.<hostname>` in the user config. For an encrypted `msw.yaml`, it prints the edit to make with `msw secret edit`.
 
 On a fresh machine where Homebrew or Flatpak are missing, `msw bootstrap` installs only the package managers and Flatpak remotes, so you can check the full plan afterwards.
 
@@ -628,6 +663,9 @@ Repo config (`msw.yaml`) example:
 ---
 kind: "config"
 version: 1
+machines:
+  home:
+    hostname: "www"
 state:
   encrypt: true
 lint:
@@ -649,6 +687,7 @@ msw config show --origin        # every effective value and where it came from
 msw config get removal.max_collateral
 msw config set output.level debug --user
 msw config set state.encrypt true --repo
+msw config set machines.home.hostname newname --repo
 msw config path                 # config files in use
 msw config validate
 ```

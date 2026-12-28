@@ -237,7 +237,7 @@ func runDoctor(g *globals, cmd *cobra.Command) error {
 	}
 	if rp == "" {
 		d.ok("repo config: none (no msw.yaml)")
-	} else if src, err := config.LoadFile(rp, config.ScopeRepo); err != nil {
+	} else if src, err := app.LoadRepoConfig(g.f, rp); err != nil {
 		d.fail("repo config: %v", err)
 	} else if src == nil {
 		d.ok("repo config: none (%s is empty)", rp)

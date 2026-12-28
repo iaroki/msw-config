@@ -217,7 +217,7 @@ func newSpecCmd(g *globals) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.AddCommand(list, newc, edit, tree)
+	cmd.AddCommand(list, newc, edit, tree, newSpecMvCmd(g))
 	return cmd
 }
 

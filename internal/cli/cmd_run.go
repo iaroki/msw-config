@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"msw/internal/app"
 	"msw/internal/engine"
 	"msw/internal/graph"
+	"msw/internal/modules/system"
 	"msw/internal/planfile"
 	"msw/internal/resource"
 	"msw/internal/source"
@@ -349,8 +351,37 @@ func applyPlan(cmd *cobra.Command, s *app.Session, p *engine.Plan, only map[reso
 		fmt.Fprintf(resultOut(cmd, s), "Dry run complete: %d change(s) shown, nothing changed.\n", rep.Applied)
 	default:
 		fmt.Fprintf(resultOut(cmd, s), "%s complete: %d applied, %d failed, %d skipped.\n", verb, rep.Applied, rep.Failed, rep.Skipped)
+		hostnameHint(cmd, s, rep)
 	}
 	return nil
+}
+
+// hostnameHint tells how to keep the spec discoverable after an applied hostname change.
+func hostnameHint(cmd *cobra.Command, s *app.Session, rep *engine.Report) {
+	if s.Spec.System == nil || s.Spec.System.Hostname == "" || s.SpecLoc.Remote != nil {
+		return
+	}
+	host := s.Spec.System.Hostname
+	if !slices.ContainsFunc(rep.Results, func(r resource.Result) bool {
+		return r.Addr.Module == system.Module && r.Addr.ID == system.Hostname && r.Err == nil && r.Skipped == ""
+	}) {
+		return
+	}
+	f := s.Flags
+	f.Spec = ""
+	if _, err := app.SpecRef(f, host); err == nil {
+		return
+	}
+	w := cmd.ErrOrStderr()
+	if s.RepoConfig != "" {
+		for name, m := range s.Config.Config.Machines {
+			if samePath(app.MachineSpecPath(s.RepoConfig, name, m), s.SpecPath) {
+				fmt.Fprintf(w, "note: the hostname is now %s; set machines.%s.hostname to %q in %s so msw finds this spec\n", host, name, host, s.RepoConfig)
+				return
+			}
+		}
+	}
+	fmt.Fprintf(w, "note: the hostname is now %s and msw finds specs by hostname; rename the spec with \"msw spec mv %s\" or map it under machines in msw.yaml\n", host, s.SpecPath)
 }
 
 func newCheckCmd(g *globals) *cobra.Command {

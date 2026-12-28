@@ -57,19 +57,60 @@ func TestSpecRef(t *testing.T) {
 		{Flags{}, "", "far", "https://example.com/x.yaml"},
 	} {
 		t.Setenv("MSW_SPEC", tc.env)
-		if got, err := specRef(tc.f, c, tc.host); err != nil || got != tc.want {
+		if got, err := specRef(tc.f, c, tc.host, nil); err != nil || got != tc.want {
 			t.Errorf("specRef(%+v, MSW_SPEC=%q, %s) = %q, %v", tc.f, tc.env, tc.host, got, err)
 		}
 	}
 	t.Setenv("MSW_SPEC", "")
-	if _, err := specRef(Flags{}, c, "home"); err == nil || !strings.Contains(err.Error(), `no spec for host "home"`) {
+	if _, err := specRef(Flags{}, c, "home", nil); err == nil || !strings.Contains(err.Error(), `no spec for host "home"`) {
 		t.Fatalf("missing spec: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "home.yaml"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := specRef(Flags{}, c, "home"); err != nil || got != filepath.Join(repo, "home.yaml") {
+	if got, err := specRef(Flags{}, c, "home", nil); err != nil || got != filepath.Join(repo, "home.yaml") {
 		t.Fatalf("repo spec: %q, %v", got, err)
+	}
+}
+
+func TestSpecRefMachines(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("MSW_SPEC", "")
+	repo := filepath.Join(dir, "repo")
+	write := func(rel, body string) {
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("msw.yaml", "---\nkind: \"config\"\nversion: 1\nmachines:\n  home:\n    hostname: \"www\"\n  work:\n    hostname: \"dukebook\"\n    spec: \"hosts/work.yaml\"\n  vault:\n    hostname: \"safe\"\n")
+	write("home.yaml", "")
+	write("www.yaml", "")
+	write("vault.sops.yaml", "")
+	c := config.Config{Repo: repo}
+	for host, want := range map[string]string{"www": "home.yaml", "dukebook": "hosts/work.yaml", "safe": "vault.sops.yaml"} {
+		if got, err := specRef(Flags{}, c, host, nil); err != nil || got != filepath.Join(repo, want) {
+			t.Errorf("specRef(%s) = %q, %v", host, got, err)
+		}
+	}
+	c.Specs = map[string]string{"www": "www.yaml"}
+	if got, err := specRef(Flags{}, c, "www", nil); err != nil || got != filepath.Join(repo, "www.yaml") {
+		t.Errorf("specs.<hostname> must win over machines: %q, %v", got, err)
+	}
+	if _, err := specRef(Flags{}, config.Config{Repo: repo}, "other", nil); err == nil || !strings.Contains(err.Error(), "machines in "+filepath.Join(repo, "msw.yaml")) {
+		t.Errorf("tried list: %v", err)
+	}
+	t.Chdir(repo)
+	if got, err := specRef(Flags{}, config.Config{}, "www", nil); err != nil || filepath.Base(got) != "home.yaml" {
+		t.Errorf("msw.yaml of the working directory: %q, %v", got, err)
+	}
+	write("msw.yaml", "---\nkind: \"config\"\nversion: 1\nmachines:\n  a:\n    hostname: \"x\"\n  b:\n    hostname: \"x\"\n")
+	if _, err := specRef(Flags{}, c, "x", nil); err == nil || !strings.Contains(err.Error(), "machines a, b all have hostname") {
+		t.Errorf("duplicate hostname: %v", err)
 	}
 }
 

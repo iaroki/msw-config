@@ -26,7 +26,7 @@ msw plan                        # adopt-only on a machine that already matches
 msw apply
 ```
 
-Spec discovery: `-s <path|url>`, `MSW_SPEC`, `specs.<hostname>` in `~/.config/msw/config.yaml`, `<repo>/<hostname>.yaml` (`repo:` in that file), then `./<hostname>.yaml`.
+Spec discovery: `-s <path|url>`, `MSW_SPEC`, `specs.<hostname>` in `~/.config/msw/config.yaml`, the `machines` entry for the hostname in `msw.yaml` (may be SOPS-encrypted), `<repo>/<hostname>.yaml` (`repo:` in that file), then `./<hostname>.yaml`.
 
 Full user guide: [docs/guide.md](docs/guide.md).
 
@@ -42,7 +42,7 @@ Full user guide: [docs/guide.md](docs/guide.md).
 | `state list\|show\|rm\|mv\|import\|export\|encrypt\|decrypt\|rotate` | state file maintenance |
 | `validate`, `render [--explain]`, `fmt [--check]`, `schema` | authoring |
 | `decrypt`, `secret encrypt\|edit\|set\|rotate\|updatekeys\|list\|check` | SOPS secrets |
-| `files diff\|pull`, `spec list\|new\|edit\|tree`, `cache list\|clean` | helpers |
+| `files diff\|pull`, `spec list\|new\|edit\|tree\|mv`, `cache list\|clean` | helpers |
 | `config show\|get\|set\|path\|validate`, `doctor`, `facts` | settings and diagnostics |
 | `import`, `bootstrap`, `destroy`, `init`, `completion`, `version` | onboarding, teardown, misc |
 

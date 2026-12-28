@@ -34,7 +34,10 @@ const (
 	tList
 	tMap
 	tMapList
+	tMachines
 )
+
+func isMapType(t valueType) bool { return t == tMap || t == tMapList || t == tMachines }
 
 type keyDef struct {
 	path   string
@@ -51,6 +54,7 @@ var keys = []keyDef{
 	{path: "specs", typ: tMap, scopes: ScopeUser},
 	{path: "state_paths", typ: tMap, scopes: ScopeUser},
 	{path: "skip", typ: tMapList, scopes: ScopeUser},
+	{path: "machines", typ: tMachines, scopes: ScopeRepo},
 	{path: "output.level", typ: tString, scopes: ScopeUser, def: "info", enum: []string{"error", "warn", "info", "debug", "trace"}},
 	{path: "output.format", typ: tString, scopes: ScopeUser, def: "text", enum: []string{"text", "json"}},
 	{path: "output.color", typ: tString, scopes: ScopeUser, def: "auto", enum: []string{"auto", "always", "never"}},
@@ -98,6 +102,7 @@ type Config struct {
 	Specs       map[string]string   `json:"specs,omitempty"`
 	StatePaths  map[string]string   `json:"state_paths,omitempty"`
 	Skip        map[string][]string `json:"skip,omitempty"`
+	Machines    map[string]Machine  `json:"machines,omitempty"`
 	Output      Output              `json:"output"`
 	Log         Log                 `json:"log"`
 	Interactive string              `json:"interactive"`
@@ -111,6 +116,13 @@ type Config struct {
 	Packages    Packages            `json:"packages"`
 	Brew        Brew                `json:"brew"`
 	Apply       Apply               `json:"apply"`
+}
+
+// Machine maps a hostname to a spec in msw.yaml. The hostname is a value, not a key, so SOPS can encrypt it.
+type Machine struct {
+	Hostname string `json:"hostname"`
+	// Spec defaults to <name>.yaml next to msw.yaml.
+	Spec string `json:"spec,omitempty"`
 }
 
 type Output struct {
@@ -190,6 +202,8 @@ type Source struct {
 	Name string
 	Path string
 	Tree *ytree.Node
+	// Encrypted marks a SOPS file; Tree is its plaintext.
+	Encrypted bool
 }
 
 // Resolved is the effective config and where each value came from.
@@ -320,8 +334,51 @@ func checkType(kd keyDef, n *ytree.Node) error {
 		if !n.IsMap() {
 			return fmt.Errorf("expected a map")
 		}
+	case tMachines:
+		return checkMachines(n)
 	}
 	return nil
+}
+
+func checkMachines(n *ytree.Node) error {
+	if !n.IsMap() {
+		return fmt.Errorf("expected a map of machine names")
+	}
+	for _, e := range n.Entries {
+		if !e.Value.IsMap() {
+			return fmt.Errorf("%s: expected a map with hostname and an optional spec", e.Key)
+		}
+		for _, f := range e.Value.Entries {
+			if f.Key != "hostname" && f.Key != "spec" {
+				return fmt.Errorf("%s: unknown key %s (allowed: hostname, spec)", e.Key, f.Key)
+			}
+			if !f.Value.IsString() || f.Value.Value == "" {
+				return fmt.Errorf("%s.%s: expected a non-empty string", e.Key, f.Key)
+			}
+		}
+		if e.Value.Get("hostname") == nil {
+			return fmt.Errorf("%s: hostname is required", e.Key)
+		}
+	}
+	return nil
+}
+
+// MachineFor returns the name of the machines entry whose hostname is host.
+func (c *Config) MachineFor(host string) (string, Machine, bool, error) {
+	var names []string
+	for name, m := range c.Machines {
+		if m.Hostname == host {
+			names = append(names, name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "", Machine{}, false, nil
+	case 1:
+		return names[0], c.Machines[names[0]], true, nil
+	}
+	sort.Strings(names)
+	return "", Machine{}, false, fmt.Errorf("machines %s all have hostname %q", strings.Join(names, ", "), host)
 }
 
 // Resolve applies sources in order (later wins), then environment variables and flags.
@@ -368,7 +425,7 @@ func Resolve(sources []Source, getenv func(string) string, flags map[string]stri
 	for _, k := range keys {
 		name := EnvName(k.path)
 		v := getenv(name)
-		if v == "" || k.typ == tMap || k.typ == tMapList {
+		if v == "" || isMapType(k.typ) {
 			continue
 		}
 		n, err := parseRaw(k, v)
@@ -432,7 +489,7 @@ func parseRaw(k keyDef, v string) (*ytree.Node, error) {
 			}
 		}
 		return ytree.NewStrings(parts...), nil
-	case tMap, tMapList:
+	case tMap, tMapList, tMachines:
 		return nil, fmt.Errorf("map settings cannot be set from a flag or the environment")
 	}
 	if k.enum != nil && !slices.Contains(k.enum, v) {
@@ -445,7 +502,7 @@ func parseRaw(k keyDef, v string) (*ytree.Node, error) {
 // takes one entry, such as binaries.sops. It returns the tree path, which keeps a map entry's name whole.
 func ParseSetting(key, raw string) ([]string, *ytree.Node, error) {
 	if k, ok := findKey(key); ok {
-		if k.typ == tMap || k.typ == tMapList {
+		if isMapType(k.typ) {
 			return nil, nil, fmt.Errorf("%s is a map; set one entry at a time, for example %s.<name>", key, key)
 		}
 		n, err := parseRaw(k, raw)
@@ -456,8 +513,15 @@ func ParseSetting(key, raw string) ([]string, *ytree.Node, error) {
 	}
 	for _, k := range keys {
 		name, ok := strings.CutPrefix(key, k.path+".")
-		if !ok || name == "" || (k.typ != tMap && k.typ != tMapList) {
+		if !ok || name == "" || !isMapType(k.typ) {
 			continue
+		}
+		if k.typ == tMachines {
+			i := strings.LastIndexByte(name, '.')
+			if i <= 0 || (name[i+1:] != "hostname" && name[i+1:] != "spec") || raw == "" {
+				return nil, nil, fmt.Errorf("%s: set one field of one machine, for example %s.<name>.hostname or %s.<name>.spec", key, k.path, k.path)
+			}
+			return []string{k.path, name[:i], name[i+1:]}, ytree.NewString(raw), nil
 		}
 		entry := keyDef{typ: tString}
 		if k.typ == tMapList {
@@ -561,8 +625,16 @@ func FindRepoConfig(dir string) string {
 	}
 }
 
+// Decrypt returns the plaintext of a SOPS-encrypted file.
+type Decrypt func(path string, data []byte) ([]byte, error)
+
 // LoadFile parses a kind: "config" file. A missing file returns nil, nil.
 func LoadFile(path string, scope Scope) (*Source, error) {
+	return LoadFileWith(path, scope, nil)
+}
+
+// LoadFileWith is LoadFile for a file that may be SOPS-encrypted; dec decrypts it.
+func LoadFileWith(path string, scope Scope, dec Decrypt) (*Source, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -573,6 +645,20 @@ func LoadFile(path string, scope Scope) (*Source, error) {
 	t, err := ytree.Parse(path, data)
 	if err != nil {
 		return nil, err
+	}
+	encrypted := IsSopsTree(t)
+	if encrypted {
+		if dec == nil {
+			return nil, fmt.Errorf("%s is SOPS-encrypted and cannot be decrypted here", path)
+		}
+		plain, err := dec(path, data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if t, err = ytree.Parse(path, plain); err != nil {
+			return nil, err
+		}
+		t.Delete("sops")
 	}
 	if t.IsNull() {
 		return nil, nil
@@ -587,5 +673,11 @@ func LoadFile(path string, scope Scope) (*Source, error) {
 	if scope == ScopeRepo {
 		name = "repo"
 	}
-	return &Source{Scope: scope, Name: name, Path: path, Tree: t}, nil
+	return &Source{Scope: scope, Name: name, Path: path, Tree: t, Encrypted: encrypted}, nil
+}
+
+// IsSopsTree reports whether a parsed file carries SOPS metadata.
+func IsSopsTree(t *ytree.Node) bool {
+	m := t.Get("sops")
+	return m.IsMap() && m.Get("mac") != nil
 }

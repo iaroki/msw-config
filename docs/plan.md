@@ -1060,7 +1060,7 @@ msw decrypt <file|url> [-o out]       decrypted spec, layer or SOPS file (in-pro
 msw secret encrypt|edit|set|rotate|updatekeys|list|check
 msw cache list|clean                  remote source snapshots
 msw files diff|pull <dest>
-msw spec list|new <name>|edit|tree
+msw spec list|new <name>|edit|tree|mv [from] [to]
 msw fmt [files] [--check] [--no-sort]
 msw doctor
 msw destroy [selectors]               double confirmation

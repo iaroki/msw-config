@@ -11,6 +11,7 @@ match:
 
 include:
   - "layers/brew-cli.yaml"
+  - "layers/codecs.yaml"
   - "layers/flatpak-apps.yaml"
   - path: "layers/gnome.yaml"
     when: { desktop: "gnome" }
@@ -27,25 +28,12 @@ repos:
       key_fingerprint: "D55C0D1AC78A8D8126CB631CFC9CA96ACA026560"
   copr:
     - "atim/starship"
-  enable:
-    - "fedora-cisco-openh264"
-  release:
-    rpmfusion-free:
-      package: "rpmfusion-free-release"
-      url: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
-      key_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
 
 packages:
   system:
     install:
       - { debian: "7zip", fedora: "p7zip-plugins" }
       - "alacritty"
-      - name: "ffmpeg"
-        replaces:
-          - "ffmpeg-free"
-          - "lib*-free"
-        requires:
-          - "repos.release:rpmfusion-free"
       - "git"
       - "starship"
       - name: "terraform"

@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=../msw.schema.json
+---
+kind: "layer"
+version: 1
+description: "RPM Fusion repos, full ffmpeg, GStreamer codecs and Intel VA-API drivers"
+when: { distro: "fedora" }
+
+repos:
+  enable:
+    - "fedora-cisco-openh264"
+  release:
+    rpmfusion-free:
+      package: "rpmfusion-free-release"
+      url: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
+      key_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
+    rpmfusion-nonfree:
+      package: "rpmfusion-nonfree-release"
+      url: "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${facts.version}.noarch.rpm"
+      key_fingerprint: "79BD B88F 9BBF 7391 0FD4 095B 6A2A F961 9484 3C65"
+
+packages:
+  system:
+    install:
+      - name: "@multimedia"
+        weak_deps: false
+        exclude_packages:
+          - "PackageKit-gstreamer-plugin"
+          - "libva-intel-media-driver"
+        requires:
+          - "packages.system:ffmpeg"
+          - "packages.system:intel-media-driver"
+      - name: "ffmpeg"
+        replaces:
+          - "ffmpeg-free"
+          - "lib*-free"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - "gstreamer1-plugin-libav"
+      - "gstreamer1-plugin-openh264"
+      - name: "gstreamer1-plugins-bad-freeworld"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - name: "gstreamer1-plugins-ugly"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - name: "intel-media-driver"
+        replaces:
+          - "libva-intel-media-driver"
+        requires:
+          - "repos.release:rpmfusion-nonfree"
+      - name: "libva-intel-driver"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - "libva-utils"
+      - "mozilla-openh264"
+      - name: "rpmfusion-free-appstream-data"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - name: "rpmfusion-nonfree-appstream-data"
+        requires:
+          - "repos.release:rpmfusion-nonfree"

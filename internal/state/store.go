@@ -198,7 +198,7 @@ func (s *Store) backup() error {
 	if err := os.MkdirAll(s.BackupDir, 0o700); err != nil {
 		return err
 	}
-	base := strings.TrimSuffix(filepath.Base(s.Path), ".yaml") + "." + pathKey(s.Path)
+	base := backupBase(s.Path)
 	name := fmt.Sprintf("%s.%s.yaml", base, time.Now().UTC().Format("20060102T150405.000000000"))
 	if err := os.WriteFile(filepath.Join(s.BackupDir, name), s.raw, 0o600); err != nil {
 		return err
@@ -210,6 +210,25 @@ func (s *Store) backup() error {
 		matches = matches[1:]
 	}
 	return nil
+}
+
+func backupBase(statePath string) string {
+	return strings.TrimSuffix(filepath.Base(statePath), ".yaml") + "." + pathKey(statePath)
+}
+
+// MoveBackups renames the rolling backups of the state file at from so they belong to the state file at to.
+func MoveBackups(dir, from, to string) (int, error) {
+	oldBase, newBase := backupBase(from), backupBase(to)
+	matches, err := filepath.Glob(filepath.Join(dir, oldBase+".*.yaml"))
+	if err != nil {
+		return 0, err
+	}
+	for i, m := range matches {
+		if err := os.Rename(m, filepath.Join(dir, newBase+strings.TrimPrefix(filepath.Base(m), oldBase))); err != nil {
+			return i, err
+		}
+	}
+	return len(matches), nil
 }
 
 // WriteAtomic writes via a temp file, fsync and rename.

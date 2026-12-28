@@ -71,6 +71,62 @@ func TestScopeViolations(t *testing.T) {
 	}
 }
 
+func TestMachines(t *testing.T) {
+	for body, want := range map[string]string{
+		"machines:\n  www: \"x\"\n":                                   "www: expected a map",
+		"machines:\n  www:\n    spec: \"w.yaml\"\n":                   "www: hostname is required",
+		"machines:\n  www:\n    hostname: \"\"\n":                     "www.hostname: expected a non-empty string",
+		"machines:\n  www:\n    hostname: \"x\"\n    os: \"linux\"\n": "unknown key os",
+	} {
+		if err := CheckTree(tree(t, "f.yaml", body), ScopeRepo, "f.yaml"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want %q, got %v", body, want, err)
+		}
+	}
+	if err := CheckTree(tree(t, "f.yaml", "machines:\n  www:\n    hostname: \"x\"\n"), ScopeUser, "f.yaml"); err == nil || !strings.Contains(err.Error(), "machines is not allowed in the user config") {
+		t.Errorf("user scope: %v", err)
+	}
+	src := Source{Scope: ScopeRepo, Name: "repo", Path: "msw.yaml", Tree: tree(t, "msw.yaml", "machines:\n  home:\n    hostname: \"www\"\n  a:\n    hostname: \"dup\"\n  b:\n    hostname: \"dup\"\n    spec: \"hosts/b.yaml\"\n")}
+	r, err := Resolve([]Source{src}, func(string) string { return "" }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, m, ok, err := r.Config.MachineFor("www"); !ok || err != nil || name != "home" || m.Hostname != "www" {
+		t.Errorf("MachineFor(www) = %q %+v %v %v", name, m, ok, err)
+	}
+	if _, _, ok, err := r.Config.MachineFor("nope"); ok || err != nil {
+		t.Errorf("MachineFor(nope) = %v %v", ok, err)
+	}
+	if _, _, _, err := r.Config.MachineFor("dup"); err == nil || !strings.Contains(err.Error(), "machines a, b all have hostname") {
+		t.Errorf("MachineFor(dup): %v", err)
+	}
+	if p, n, err := ParseSetting("machines.host.example.hostname", "x"); err != nil || strings.Join(p, "|") != "machines|host.example|hostname" || n.Value != "x" {
+		t.Errorf("ParseSetting: %v %v %v", p, n, err)
+	}
+	for _, key := range []string{"machines", "machines.www", "machines.www.os"} {
+		if _, _, err := ParseSetting(key, "x"); err == nil {
+			t.Errorf("ParseSetting(%s) accepted", key)
+		}
+	}
+}
+
+func TestLoadFileWithDecrypts(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "msw.yaml")
+	enc := "kind: \"config\"\nversion: 1\nmachines:\n  home:\n    hostname: \"ENC[x]\"\nsops:\n  mac: \"m\"\n"
+	if err := os.WriteFile(p, []byte(enc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(p, ScopeRepo); err == nil || !strings.Contains(err.Error(), "SOPS-encrypted") {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	dec := func(string, []byte) ([]byte, error) {
+		return []byte("kind: \"config\"\nversion: 1\nmachines:\n  home:\n    hostname: \"www\"\n"), nil
+	}
+	src, err := LoadFileWith(p, ScopeRepo, dec)
+	if err != nil || !src.Encrypted || src.Tree.Lookup("machines", "home", "hostname").Value != "www" || src.Tree.Get("sops") != nil {
+		t.Fatalf("LoadFileWith: %+v %v", src, err)
+	}
+}
+
 func TestEmptySectionIsAllowed(t *testing.T) {
 	if err := CheckTree(tree(t, "f.yaml", "output:\nremoval:\n  max_collateral: 1\n"), ScopeUser, "f.yaml"); err != nil {
 		t.Fatal(err)

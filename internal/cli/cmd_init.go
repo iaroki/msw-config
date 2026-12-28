@@ -16,6 +16,7 @@ import (
 	"msw/internal/schema"
 	"msw/internal/spec"
 	"msw/internal/state"
+	"msw/internal/ui"
 	"msw/internal/yamlout"
 	"msw/internal/ytree"
 )
@@ -68,10 +69,13 @@ type scaffoldFile struct {
 }
 
 func newInitCmd(g *globals) *cobra.Command {
-	return &cobra.Command{
+	var specName string
+	cmd := &cobra.Command{
 		Use:   "init [dir]",
 		Short: "Scaffold a spec repo: a spec for this machine, layers/, files/, .yamllint, .sops.yaml, msw.yaml, schema",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "Interactive runs ask for the spec name; the default is this machine's hostname. " +
+			"msw.yaml maps the hostname to the spec under machines, so msw finds it whatever the spec is called.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) == 1 {
@@ -86,7 +90,10 @@ func newInitCmd(g *globals) *cobra.Command {
 				return err
 			}
 			f := g.facts(cmd)
-			host := specFileName(f.Hostname)
+			host, err := initSpecName(cmd, g, r.Config, dir, specName, f.Hostname)
+			if err != nil {
+				return err
+			}
 			keys := findAgeKeys(r.Config.Secrets.SopsAgeKeyFile)
 			stateEncrypt := r.Config.State.Encrypt
 			sch, err := schema.Generate()
@@ -99,7 +106,7 @@ func newInitCmd(g *globals) *cobra.Command {
 				{"files/.gitkeep", nil},
 				{".yamllint", []byte(yamllintConfig)},
 				{".sops.yaml", yamlout.Marshal(sopsConfigTree(keys.Recipients, stateEncrypt))},
-				{"msw.yaml", yamlout.Marshal(repoConfigTree(stateEncrypt))},
+				{"msw.yaml", yamlout.Marshal(repoConfigTree(stateEncrypt, host, f.Hostname))},
 				{"msw.schema.json", append(sch, '\n')},
 				{".gitignore", []byte("# Decrypted output (msw decrypt -o, msw render --decrypt -o)\n*.decrypted.*\n")},
 			}
@@ -108,6 +115,11 @@ func newInitCmd(g *globals) *cobra.Command {
 				p := filepath.Join(dir, filepath.FromSlash(sf.rel))
 				if _, err := os.Lstat(p); err == nil {
 					fmt.Fprintf(w, "skip    %s (already exists)\n", sf.rel)
+					if sf.rel == "msw.yaml" {
+						if err := addMachine(cmd, g, p, host, f.Hostname); err != nil {
+							return err
+						}
+					}
 					continue
 				}
 				if err := state.WriteAtomic(p, sf.data, 0o644); err != nil {
@@ -125,6 +137,77 @@ func newInitCmd(g *globals) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&specName, "name", "", "spec name for this machine (default: the hostname, asked in interactive runs)")
+	return cmd
+}
+
+// initSpecName is --name, else the answer to a prompt whose default is the machines entry for the hostname, else the hostname.
+func initSpecName(cmd *cobra.Command, g *globals, c config.Config, dir, flag, hostname string) (string, error) {
+	def := specFileName(hostname)
+	if src, err := app.LoadRepoConfig(g.f, filepath.Join(dir, "msw.yaml")); err == nil && src != nil {
+		if r, err := config.Resolve([]config.Source{*src}, os.Getenv, nil, nil); err == nil {
+			if have, _, ok, _ := r.Config.MachineFor(hostname); ok {
+				def = have
+			}
+		}
+	}
+	name := flag
+	if name == "" && app.Interactive(g.f, c, cmd.InOrStdin(), cmd.OutOrStdout()) {
+		p := &ui.Prompter{Ctx: cmd.Context(), In: cmd.InOrStdin(), Out: cmd.ErrOrStderr()}
+		answer, err := p.Input(fmt.Sprintf("Spec name for this machine (%s) [%s]: ", hostname, def))
+		if err != nil {
+			return "", err
+		}
+		name = answer
+	}
+	if name == "" {
+		return def, nil
+	}
+	name, _ = splitSpecFile(name)
+	return name, checkSpecName(name)
+}
+
+// addMachine maps this machine's hostname to the spec in an existing msw.yaml.
+func addMachine(cmd *cobra.Command, g *globals, path, name, hostname string) error {
+	if hostname == "" {
+		return nil
+	}
+	w := cmd.OutOrStdout()
+	src, err := app.LoadRepoConfig(g.f, path)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		r, err := config.Resolve([]config.Source{*src}, os.Getenv, nil, nil)
+		if err != nil {
+			return err
+		}
+		if have, _, ok, _ := r.Config.MachineFor(hostname); ok {
+			fmt.Fprintf(w, "skip    msw.yaml machines.%s (already maps %s)\n", have, hostname)
+			return nil
+		}
+		if _, ok := r.Config.Machines[name]; ok {
+			fmt.Fprintf(cmd.ErrOrStderr(), "note: machines.%s in msw.yaml belongs to another hostname; map %s to this spec by hand\n", name, hostname)
+			return nil
+		}
+		if src.Encrypted {
+			fmt.Fprintf(cmd.ErrOrStderr(), "note: msw.yaml is SOPS-encrypted; add machines.%s.hostname: %q with msw secret edit %s\n", name, hostname, path)
+			return nil
+		}
+	}
+	doc, err := readConfigDoc(path)
+	if err != nil {
+		return err
+	}
+	setTreePath(doc.root, []string{"machines", name, "hostname"}, ytree.NewString(hostname))
+	if err := config.CheckTree(doc.root, config.ScopeRepo, path); err != nil {
+		return err
+	}
+	if err := rewrite(path, doc.marshal()); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "update  msw.yaml (machines.%s)\n", name)
+	return nil
 }
 
 func specFileName(hostname string) string {
@@ -168,8 +251,12 @@ func sopsConfigTree(recipients []string, stateEncrypt bool) *ytree.Node {
 	specs := rule(`\.sops\.(yaml|json)$`)
 	specs.Set("encrypted_regex", ytree.NewString("^(secrets|password|token|auth)$"))
 	specs.Set("age", ytree.NewString(recips))
+	repo := rule(`(^|/)msw\.yaml$`)
+	repo.HeadComment = []string{"\"msw secret encrypt msw.yaml --in-place\" hides the machines hostnames."}
+	repo.Set("encrypted_regex", ytree.NewString("^hostname$"))
+	repo.Set("age", ytree.NewString(recips))
 	rules := ytree.NewSeq()
-	rules.Items = append(rules.Items, files, specs)
+	rules.Items = append(rules.Items, files, specs, repo)
 	if stateEncrypt {
 		st := rule(`\.state\.yaml$`)
 		st.Set("age", ytree.NewString(recips))
@@ -186,7 +273,7 @@ func sopsConfigTree(recipients []string, stateEncrypt bool) *ytree.Node {
 	return t
 }
 
-func repoConfigTree(stateEncrypt bool) *ytree.Node {
+func repoConfigTree(stateEncrypt bool, name, hostname string) *ytree.Node {
 	t := ytree.NewMap()
 	t.Set("kind", ytree.NewString(spec.KindConfig))
 	t.Set("version", ytree.NewInt(1))
@@ -207,6 +294,14 @@ func repoConfigTree(stateEncrypt bool) *ytree.Node {
 	rm.Set("max_collateral", ytree.NewInt(5))
 	rm.Set("protected", ytree.NewStrings("sudo", "systemd"))
 	t.Set("removal", rm)
+	if hostname != "" {
+		m := ytree.NewMap()
+		m.Set("hostname", ytree.NewString(hostname))
+		ms := ytree.NewMap()
+		ms.HeadComment = []string{"msw picks the spec whose hostname matches: <name>.yaml next to this file, or spec: <path>."}
+		ms.Set(name, m)
+		t.Set("machines", ms)
+	}
 	return t
 }
 

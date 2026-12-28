@@ -141,6 +141,11 @@ func newConfigSetCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if data, err := os.ReadFile(path); err == nil {
+				if t, err := ytree.Parse(path, data); err == nil && config.IsSopsTree(t) {
+					return fmt.Errorf("%s is SOPS-encrypted; change it with msw secret edit %s", path, path)
+				}
+			}
 			if _, err := config.LoadFile(path, scope); err != nil {
 				return err
 			}

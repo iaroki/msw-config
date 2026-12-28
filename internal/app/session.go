@@ -22,6 +22,7 @@ import (
 	"msw/internal/modules/all"
 	"msw/internal/resource"
 	"msw/internal/runner"
+	"msw/internal/secrets"
 	"msw/internal/spec"
 	"msw/internal/state"
 	"msw/internal/ui"
@@ -145,7 +146,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	if s.Hooks, err = NewHooks(f, userCfg, o.Err); err != nil {
 		return err
 	}
-	if s.Ref, err = specRef(f, userCfg.Config, s.Facts.Hostname); err != nil {
+	if s.Ref, err = specRef(f, userCfg.Config, s.Facts.Hostname, s.Hooks.Decryptor.Decrypt); err != nil {
 		return err
 	}
 	locs, err := s.Hooks.Resolver.Resolve(ctx, nil, s.Ref)
@@ -164,7 +165,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	}
 	var repoSrc *config.Source
 	if s.RepoConfig != "" {
-		if repoSrc, err = config.LoadFile(s.RepoConfig, config.ScopeRepo); err != nil {
+		if repoSrc, err = config.LoadFileWith(s.RepoConfig, config.ScopeRepo, s.Hooks.Decryptor.Decrypt); err != nil {
 			return err
 		}
 		if repoSrc == nil {
@@ -266,13 +267,39 @@ func ConfigAt(f Flags, dir string) (*config.Resolved, error) {
 	if err != nil {
 		return nil, err
 	}
+	ur, err := resolveConfig(f, user, nil, nil)
+	if err != nil {
+		return nil, err
+	}
 	var repo *config.Source
 	if p := config.FindRepoConfig(dir); p != "" {
-		if repo, err = config.LoadFile(p, config.ScopeRepo); err != nil {
+		if repo, err = config.LoadFileWith(p, config.ScopeRepo, decrypter(ur.Config)); err != nil {
 			return nil, err
 		}
 	}
 	return resolveConfig(f, user, repo, nil)
+}
+
+// LoadRepoConfig reads an msw.yaml, decrypting it with the user config's secret settings when it is SOPS-encrypted.
+func LoadRepoConfig(f Flags, path string) (*config.Source, error) {
+	r, err := UserConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	return config.LoadFileWith(path, config.ScopeRepo, decrypter(r.Config))
+}
+
+func decrypter(c config.Config) config.Decrypt {
+	d := &secrets.Decryptor{}
+	if c.Secrets.Enabled {
+		d = secrets.NewDecryptor(c.Secrets.SopsAgeKeyFile)
+	}
+	return d.Decrypt
+}
+
+// Interactive reports whether a command that opens no session may prompt.
+func Interactive(f Flags, c config.Config, in io.Reader, out io.Writer) bool {
+	return interactive(c, f, in, out)
 }
 
 func resolveConfig(f Flags, user, repo *config.Source, settings []config.Source) (*config.Resolved, error) {
@@ -330,16 +357,17 @@ func (f Flags) settings() (values, names map[string]string) {
 	return values, names
 }
 
-// SpecRef is the spec Open would load: -s, MSW_SPEC, specs.<hostname> in the user config, then <repo>/<hostname>.yaml.
+// SpecRef is the spec Open would load: -s, MSW_SPEC, specs.<hostname> in the user config,
+// the machines entry for the hostname in msw.yaml, then <repo>/<hostname>.yaml.
 func SpecRef(f Flags, hostname string) (string, error) {
 	r, err := UserConfig(f)
 	if err != nil {
 		return "", err
 	}
-	return specRef(f, r.Config, hostname)
+	return specRef(f, r.Config, hostname, decrypter(r.Config))
 }
 
-func specRef(f Flags, c config.Config, host string) (string, error) {
+func specRef(f Flags, c config.Config, host string, dec config.Decrypt) (string, error) {
 	if f.Spec != "" {
 		return f.Spec, nil
 	}
@@ -353,6 +381,16 @@ func specRef(f Flags, c config.Config, host string) (string, error) {
 		return filepath.Join(config.ExpandPath(c.Repo), v), nil
 	}
 	var tried []string
+	for _, p := range DiscoveryRepoConfigs(c) {
+		ref, ok, err := machineRef(p, host, dec)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return ref, nil
+		}
+		tried = append(tried, "machines in "+p)
+	}
 	if c.Repo != "" {
 		p := filepath.Join(config.ExpandPath(c.Repo), host+".yaml")
 		if _, err := os.Stat(p); err == nil {
@@ -364,7 +402,72 @@ func specRef(f Flags, c config.Config, host string) (string, error) {
 		return host + ".yaml", nil
 	}
 	tried = append(tried, host+".yaml")
-	return "", fmt.Errorf("no spec for host %q (tried %s); pass -s <spec>, set MSW_SPEC, or add specs.%s to %s", host, strings.Join(tried, ", "), host, config.UserConfigPath(f.Config, os.Getenv))
+	return "", fmt.Errorf("no spec for host %q (tried %s); pass -s <spec>, set MSW_SPEC, add specs.%s to %s, map it under machines in msw.yaml, or rename the spec to %s.yaml with msw spec mv",
+		host, strings.Join(tried, ", "), host, config.UserConfigPath(f.Config, os.Getenv), host)
+}
+
+// DiscoveryRepoConfigs are the msw.yaml files whose machines discovery reads: the user config's repo, then the working directory's.
+func DiscoveryRepoConfigs(c config.Config) []string {
+	var dirs, out []string
+	if c.Repo != "" {
+		dirs = append(dirs, config.ExpandPath(c.Repo))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		dirs = append(dirs, wd)
+	}
+	for _, d := range dirs {
+		if p := config.FindRepoConfig(d); p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func machineRef(path, host string, dec config.Decrypt) (string, bool, error) {
+	src, err := config.LoadFileWith(path, config.ScopeRepo, dec)
+	if err != nil || src == nil {
+		return "", false, err
+	}
+	r, err := config.Resolve([]config.Source{*src}, os.Getenv, nil, nil)
+	if err != nil {
+		return "", false, err
+	}
+	name, m, ok, err := r.Config.MachineFor(host)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	if !ok {
+		return "", false, nil
+	}
+	return MachineSpecPath(path, name, m), true, nil
+}
+
+// MachineSpecPath is the spec a machines entry of the msw.yaml at cfgPath names: its spec, else <name>.yaml
+// (or <name>.sops.yaml) next to msw.yaml.
+func MachineSpecPath(cfgPath, name string, m config.Machine) string {
+	dir := filepath.Dir(cfgPath)
+	if m.Spec != "" {
+		if isURL(m.Spec) {
+			return m.Spec
+		}
+		p := config.ExpandPath(m.Spec)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		return p
+	}
+	p := filepath.Join(dir, name+".yaml")
+	if _, err := os.Stat(p); err != nil {
+		if alt := filepath.Join(dir, name+".sops.yaml"); fileExists(alt) {
+			return alt
+		}
+	}
+	return p
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
 func isURL(s string) bool {

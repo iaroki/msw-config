@@ -132,6 +132,27 @@ func TestBackupsRollPerStateFile(t *testing.T) {
 	}
 }
 
+func TestMoveBackups(t *testing.T) {
+	root, backups := t.TempDir(), t.TempDir()
+	from, to := filepath.Join(root, "www.state.yaml"), filepath.Join(root, "home.state.yaml")
+	s, st := &Store{Path: from, BackupDir: backups, Backups: 5}, New("www.yaml")
+	for i := range 3 {
+		st.Set(resource.Addr("pkg", fmt.Sprint(i)), resource.Attrs{})
+		if err := s.Save(st, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := MoveBackups(backups, from, to); err != nil || n != 2 {
+		t.Fatalf("moved %d: %v", n, err)
+	}
+	if m, _ := filepath.Glob(filepath.Join(backups, backupBase(to)+".*.yaml")); len(m) != 2 {
+		t.Fatalf("%d backups under the new name", len(m))
+	}
+	if m, _ := filepath.Glob(filepath.Join(backups, backupBase(from)+".*.yaml")); len(m) != 0 {
+		t.Fatalf("%d backups left under the old name", len(m))
+	}
+}
+
 func TestParseVersions(t *testing.T) {
 	for body, want := range map[string]string{
 		"resources: {}\n":  "",
