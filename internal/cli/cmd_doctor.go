@@ -110,7 +110,7 @@ func runDoctor(g *globals, cmd *cobra.Command) error {
 		return n != nil && !n.IsNull() && (n.IsScalar() || len(n.Entries) > 0 || len(n.Items) > 0)
 	}
 	need := map[string]string{}
-	if uses("packages", "system") || uses("repos", "apt") || uses("repos", "dnf") || uses("repos", "copr") {
+	if uses("packages", "system") || uses("repos", "apt") || uses("repos", "dnf") || uses("repos", "release") || uses("repos", "copr") {
 		switch f.SystemPM {
 		case "apt":
 			need["apt-get"] = "packages.system"

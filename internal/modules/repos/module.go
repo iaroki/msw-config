@@ -1,5 +1,5 @@
 // Package repos manages external package sources: apt deb822 sources with keyrings,
-// dnf repo files, COPR projects and distro repos toggled on.
+// dnf repo files, release packages that ship repos, COPR projects and distro repos toggled on.
 package repos
 
 import (
@@ -16,10 +16,11 @@ import (
 
 // Address modules owned by Mod.
 const (
-	Apt    = "repos.apt"
-	Dnf    = "repos.dnf"
-	Copr   = "repos.copr"
-	Enable = "repos.enable"
+	Apt     = "repos.apt"
+	Dnf     = "repos.dnf"
+	Copr    = "repos.copr"
+	Enable  = "repos.enable"
+	Release = "repos.release"
 )
 
 // SharedChanged is the runtime key set after any repo change; packages.system then forces a cache refresh.
@@ -44,7 +45,7 @@ func New() *Mod { return &Mod{} }
 
 func (m *Mod) Name() string { return "repos" }
 func (m *Mod) Owns() []string {
-	return []string{Apt, Dnf, Copr, Enable}
+	return []string{Apt, Dnf, Copr, Enable, Release}
 }
 func (m *Mod) Rank() int { return modules.RankRepos }
 
@@ -93,6 +94,13 @@ func (m *Mod) Desired(rt *modules.Runtime) (*modules.DesiredSet, error) {
 			}
 			ds.Resources = append(ds.Resources, d)
 		}
+		for _, name := range sortedKeys(r.Release) {
+			d, err := releaseDesired(name, r.Release[name])
+			if err != nil {
+				return nil, err
+			}
+			ds.Resources = append(ds.Resources, d)
+		}
 		for _, p := range r.Copr {
 			if !coprRe.MatchString(p) {
 				return nil, fmt.Errorf("repos.copr: %q must be owner/project", p)
@@ -109,7 +117,7 @@ func (m *Mod) Desired(rt *modules.Runtime) (*modules.DesiredSet, error) {
 		for _, s := range []struct {
 			mod string
 			n   int
-		}{{Dnf, len(r.Dnf)}, {Copr, len(r.Copr)}, {Enable, len(r.Enable)}} {
+		}{{Dnf, len(r.Dnf)}, {Release, len(r.Release)}, {Copr, len(r.Copr)}, {Enable, len(r.Enable)}} {
 			if s.n > 0 {
 				rt.Notice("%s skipped: this system uses apt", s.mod)
 			}
@@ -170,6 +178,8 @@ func (m *Mod) Observe(ctx context.Context, rt *modules.Runtime, q *modules.Query
 			l, err = m.observeCopr(a.ID)
 		case Enable:
 			l, err = m.observeEnable(ctx, rt, a.ID)
+		case Release:
+			l, err = m.observeRelease(ctx, rt, a)
 		default:
 			l = &resource.Live{}
 		}
@@ -191,6 +201,8 @@ func (m *Mod) Plan(ctx context.Context, rt *modules.Runtime, it *modules.PlanIte
 		return m.planCopr(it)
 	case Enable:
 		return m.planEnable(rt, it)
+	case Release:
+		return m.planRelease(it)
 	}
 	return nil, fmt.Errorf("unknown address module %s", it.Addr.Module)
 }
@@ -216,6 +228,8 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 			r = m.applyCopr(ctx, rt, c)
 		case Enable:
 			r = m.applyEnable(ctx, rt, c)
+		case Release:
+			r = m.applyRelease(ctx, rt, c)
 		default:
 			r = resource.Result{Addr: c.Addr, Err: fmt.Errorf("unknown address module %s", c.Addr.Module)}
 		}

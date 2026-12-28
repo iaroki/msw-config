@@ -111,34 +111,138 @@ func (d *Dnf) Refresh(ctx context.Context, force bool) error {
 }
 
 func (d *Dnf) Install(ctx context.Context, reqs []Req) error {
+	return d.InstallWith(ctx, reqs, TxOpts{})
+}
+
+// reqSpec is the dnf argument for a request.
+func reqSpec(r Req) string {
+	switch {
+	case r.URL != "":
+		return r.URL
+	case r.File != "":
+		return r.File
+	case r.Version != "":
+		return r.Name + "-" + r.Version
+	}
+	return r.Name
+}
+
+func (d *Dnf) InstallWith(ctx context.Context, reqs []Req, o TxOpts) error {
 	var up, down []string
 	for _, r := range reqs {
-		spec := r.Name
-		switch {
-		case r.URL != "":
-			spec = r.URL
-		case r.File != "":
-			spec = r.File
-		case r.Version != "":
-			spec = r.Name + "-" + r.Version
-		}
 		if r.Downgrade {
-			down = append(down, spec)
+			down = append(down, reqSpec(r))
 		} else {
-			up = append(up, spec)
+			up = append(up, reqSpec(r))
 		}
 	}
-	if len(up) > 0 {
-		if _, err := d.run(ctx, true, true, append([]string{d.bin(), "install", "-y", "-q"}, up...)...); err != nil {
-			return err
+	for _, tx := range []struct {
+		verb  string
+		specs []string
+	}{{"install", up}, {"downgrade", down}} {
+		if len(tx.specs) == 0 {
+			continue
 		}
-	}
-	if len(down) > 0 {
-		if _, err := d.run(ctx, true, true, append([]string{d.bin(), "downgrade", "-y", "-q"}, down...)...); err != nil {
+		argv := append(append([]string{d.bin(), tx.verb, "-y", "-q"}, o.Args()...), tx.specs...)
+		if _, err := d.run(ctx, true, true, argv...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *Dnf) Swap(ctx context.Context, old string, r Req, o TxOpts) error {
+	argv := append(append([]string{d.bin(), "swap", "-y", "-q", noCleanDeps}, o.Args()...), old, reqSpec(r))
+	_, err := d.run(ctx, true, true, argv...)
+	return err
+}
+
+func (d *Dnf) SimulateInstall(ctx context.Context, names []string, o TxOpts) (Sim, error) {
+	return d.simulate(ctx, append(append([]string{d.bin(), "install", "--assumeno"}, o.Args()...), names...))
+}
+
+func (d *Dnf) SimulateSwap(ctx context.Context, old, name string, o TxOpts) (Sim, error) {
+	return d.simulate(ctx, append(append([]string{d.bin(), "swap", "--assumeno", noCleanDeps}, o.Args()...), old, name))
+}
+
+// simulate runs a transaction with --assumeno, which exits non-zero even when it resolves; the output tells.
+func (d *Dnf) simulate(ctx context.Context, argv []string) (Sim, error) {
+	out, err := d.Run.Run(ctx, runner.Cmd{Argv: argv, Sudo: true})
+	text := append(append([]byte(nil), out.Stdout...), out.Stderr...)
+	sim := Sim{Removed: ParseDnfErased(text), Installed: ParseDnfInstalled(text), Missing: ParseNoMatch(text)}
+	if err != nil && len(sim.Missing) == 0 && !resolved(text) {
+		return sim, err
+	}
+	return sim, nil
+}
+
+// resolved reports output of a transaction dnf resolved before --assumeno declined it, or found nothing to do.
+func resolved(out []byte) bool {
+	s := string(out)
+	return strings.Contains(s, "Transaction Summary") || strings.Contains(s, "Operation aborted") || strings.Contains(s, "Nothing to do")
+}
+
+var noMatchRes = []*regexp.Regexp{
+	regexp.MustCompile(`No match for argument:\s*(\S+)`),
+	regexp.MustCompile(`No package (\S+) available`),
+}
+
+var noGroupRe = regexp.MustCompile(`(?:Module or Group|Group|Environment) '([^']+)' (?:is not available|does not exist|not found)`)
+
+// ParseNoMatch lists the arguments a dnf transaction found nothing for; groups are returned with their "@".
+func ParseNoMatch(out []byte) []string {
+	var names []string
+	add := func(n string) {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, l := range lines(out) {
+		for _, re := range noMatchRes {
+			if m := re.FindStringSubmatch(l); m != nil {
+				add(strings.TrimSuffix(m[1], "."))
+			}
+		}
+		if m := noGroupRe.FindStringSubmatch(l); m != nil {
+			add("@" + strings.TrimPrefix(m[1], "@"))
+		}
+	}
+	return names
+}
+
+var rpmArches = []string{"noarch", "x86_64", "i686", "aarch64", "ppc64le", "s390x", "armv7hl", "riscv64", "src"}
+
+// ParseDnfErased reads every package a transaction takes away: the Removing sections, and packages an install
+// obsoletes, listed as "replacing <name>" under it (dnf5 "replacing name arch version ...", dnf4 "replacing name.arch version").
+// dnf5 also lists the old version of an upgrade or reinstall as "replacing"; a package that stays installed is not erased.
+func ParseDnfErased(out []byte) []Pkg {
+	res := ParseDnfTransaction(out)
+	seen := map[string]bool{}
+	for _, p := range res {
+		seen[p.Name] = true
+	}
+	for _, n := range ParseDnfInstalled(out) {
+		seen[n] = true
+	}
+	for _, l := range lines(out) {
+		f := strings.Fields(l)
+		if len(f) < 3 || !strings.EqualFold(f[0], "replacing") {
+			continue
+		}
+		name, version := f[1], f[2]
+		if slices.Contains(rpmArches, f[2]) {
+			if len(f) > 3 {
+				version = f[3]
+			}
+		} else if i := strings.LastIndex(name, "."); i > 0 && slices.Contains(rpmArches, name[i+1:]) {
+			name = name[:i]
+		}
+		if !seen[name] {
+			seen[name] = true
+			res = append(res, Pkg{Name: name, Version: version})
+		}
+	}
+	return res
 }
 
 // noCleanDeps keeps dnf remove from also removing unused dependencies; autoremove does that when enabled.
@@ -186,6 +290,29 @@ func ParseProtected(out []byte) []string {
 // Unused dependencies are left out: they are autoremove, not collateral. Group sections list group names, not packages.
 // dnf4 wraps a long name onto its own line.
 func ParseDnfTransaction(out []byte) []Pkg {
+	return parseDnfSections(out, func(h string) bool {
+		return strings.HasPrefix(h, "removing") && !strings.Contains(h, "unused") && !strings.Contains(h, "group")
+	})
+}
+
+// ParseDnfInstalled lists the packages a transaction installs, upgrades, reinstalls or downgrades.
+func ParseDnfInstalled(out []byte) []string {
+	var names []string
+	for _, p := range parseDnfSections(out, func(h string) bool {
+		for _, v := range []string{"installing", "upgrading", "reinstalling", "downgrading"} {
+			if strings.HasPrefix(h, v) && !strings.Contains(h, "group") && !strings.Contains(h, "environment") {
+				return true
+			}
+		}
+		return false
+	}) {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// parseDnfSections reads the package lines of the transaction table sections whose lowercased header matches.
+func parseDnfSections(out []byte, match func(header string) bool) []Pkg {
 	var res []Pkg
 	seen := map[string]bool{}
 	in := false
@@ -194,11 +321,11 @@ func ParseDnfTransaction(out []byte) []Pkg {
 		t := strings.TrimSpace(l)
 		low := strings.ToLower(t)
 		if !strings.HasPrefix(l, " ") {
-			in = strings.HasPrefix(low, "removing") && strings.HasSuffix(low, ":") && !strings.Contains(low, "unused") && !strings.Contains(low, "group")
+			in = strings.HasSuffix(low, ":") && match(strings.TrimSuffix(low, ":"))
 			wrapped = ""
 			continue
 		}
-		if !in {
+		if !in || strings.HasPrefix(low, "replacing") {
 			continue
 		}
 		f := strings.Fields(t)
@@ -243,19 +370,21 @@ func (d *Dnf) MarkManual(ctx context.Context, names []string) error {
 	if err != nil {
 		return err
 	}
-	argv := []string{d.bin(), "mark", "install"}
+	// dnf5 mark asks for confirmation like a transaction.
+	argv := []string{d.bin(), "mark", "install", "-y"}
 	if d.V5 {
-		argv = []string{d.bin(), "mark", "user"}
+		argv = []string{d.bin(), "mark", "user", "-y"}
 	}
+	var todo []string
 	for _, n := range names {
 		if !slices.Contains(user, n) {
-			argv = append(argv, n)
+			todo = append(todo, n)
 		}
 	}
-	if len(argv) == 3 {
+	if len(todo) == 0 {
 		return nil
 	}
-	_, err = d.run(ctx, true, true, argv...)
+	_, err = d.run(ctx, true, true, append(argv, todo...)...)
 	return err
 }
 
@@ -355,13 +484,13 @@ func (d *Dnf) WhatProvides(ctx context.Context, names []string) (map[string]stri
 // Groups lists installed groups; dnf4 lists environment groups with them, dnf5 needs a second query.
 func (d *Dnf) Groups(ctx context.Context, environments bool) (map[string]bool, error) {
 	if !d.V5 {
-		out, err := d.run(ctx, false, false, d.bin(), "group", "list", "--installed", "--ids", "-q")
+		out, err := d.run(ctx, false, false, d.bin(), "group", "list", "--installed", "--hidden", "--ids", "-q")
 		if err != nil {
 			return nil, err
 		}
 		return ParseGroups(out, false), nil
 	}
-	out, err := d.run(ctx, false, false, d.bin(), "group", "list", "--installed", "-q")
+	out, err := d.run(ctx, false, false, d.bin(), "group", "list", "--installed", "--hidden", "-q")
 	if err != nil {
 		return nil, err
 	}

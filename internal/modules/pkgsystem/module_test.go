@@ -347,6 +347,72 @@ type dnf struct {
 	protects map[string]string
 	// members are the packages a group removal takes.
 	members map[string][]string
+	// available lists what the repos offer; nil offers everything.
+	available map[string]bool
+	// provides maps a name to the installed package that provides it.
+	provides map[string]string
+	// conflicts lists what installing a package erases; without --allowerasing the install fails.
+	conflicts map[string][]string
+	// failSwap makes dnf swap fail.
+	failSwap string
+}
+
+func (d *dnf) offers(name string) bool { return d.available == nil || d.available[name] }
+
+// resolve checks an install of names like dnf: what nothing matches, and what --allowerasing erases.
+func (d *dnf) resolve(argv []string) (names, missing, erased []string, conflict string) {
+	allow := slices.Contains(argv, "--allowerasing")
+	for _, a := range argv {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		names = append(names, a)
+		if !d.offers(a) {
+			missing = append(missing, a)
+			continue
+		}
+		for _, x := range d.conflicts[a] {
+			if _, ok := d.installed[x]; !ok {
+				continue
+			}
+			if !allow {
+				conflict = "Problem: problem with installed package " + x + " conflicts with " + a + " provided by " + a + "\n  (try to add '--allowerasing' to command line to replace conflicting packages)\n"
+			}
+			erased = append(erased, x)
+		}
+	}
+	return names, missing, erased, conflict
+}
+
+func (d *dnf) table(install, remove []string, replacing map[string]bool) string {
+	b := "Package  Arch  Version  Repository  Size\nInstalling:\n"
+	for _, n := range install {
+		b += " " + n + "  x86_64  1.0-1.fc45  updates  1 KiB\n"
+	}
+	for _, n := range remove {
+		if replacing[n] {
+			b += "   replacing " + n + "  x86_64  " + d.installed[n] + "  updates  1 KiB\n"
+		}
+	}
+	b += "Removing:\n"
+	for _, n := range remove {
+		if !replacing[n] {
+			b += " " + n + "  x86_64  " + d.installed[n] + "  updates  1 KiB\n"
+		}
+	}
+	return b + "\nTransaction Summary:\n Installing: 1 package\nOperation aborted by the user.\n"
+}
+
+func failed(c runner.Cmd, msg string) (runner.Output, error) {
+	return runner.Output{Code: 1, Stderr: []byte(msg)}, &runner.ExitError{Cmd: c.String(), Code: 1, Stderr: msg}
+}
+
+func noMatch(missing []string) string {
+	msg := "Failed to resolve the transaction:\n"
+	for _, n := range missing {
+		msg += "No match for argument: " + n + "\n"
+	}
+	return msg + "You can try to add to command line:\n  --skip-unavailable to skip unavailable packages\n"
 }
 
 func (d *dnf) wire(f *runner.Fake) {
@@ -360,6 +426,11 @@ func (d *dnf) wire(f *runner.Fake) {
 	})
 	f.OnFunc("rpm -q --whatprovides", func(c runner.Cmd) (runner.Output, error) {
 		name := c.Argv[len(c.Argv)-1]
+		if p := d.provides[name]; p != "" {
+			if _, ok := d.installed[p]; ok {
+				return out(p + "\n")
+			}
+		}
 		return runner.Output{Code: 1, Stdout: []byte("no package provides " + name + "\n")}, &runner.ExitError{Cmd: c.String(), Code: 1}
 	})
 	f.OnFunc("dnf5 versionlock list", func(runner.Cmd) (runner.Output, error) {
@@ -393,15 +464,68 @@ func (d *dnf) wire(f *runner.Fake) {
 		return out(strings.Join(sortedKeys(d.user), "\n"))
 	})
 	f.OnFunc("dnf5 install", func(c runner.Cmd) (runner.Output, error) {
-		for _, a := range c.Argv[2:] {
-			switch {
-			case strings.HasPrefix(a, "-"):
-			case strings.HasPrefix(a, "@"):
+		names, missing, erased, conflict := d.resolve(c.Argv[2:])
+		switch {
+		case len(missing) > 0:
+			return failed(c, noMatch(missing))
+		case conflict != "":
+			return failed(c, "Failed to resolve the transaction:\n"+conflict)
+		}
+		for _, x := range erased {
+			delete(d.installed, x)
+		}
+		for _, a := range names {
+			if strings.HasPrefix(a, "@") {
 				d.groups[strings.TrimPrefix(a, "@")] = true
-			default:
+			} else {
 				d.installed[a] = "1.0-1.fc43"
 			}
 		}
+		return out("")
+	})
+	f.OnFunc("dnf5 install --assumeno", func(c runner.Cmd) (runner.Output, error) {
+		names, missing, erased, conflict := d.resolve(c.Argv[3:])
+		switch {
+		case len(missing) > 0:
+			return failed(c, noMatch(missing))
+		case conflict != "":
+			return failed(c, "Failed to resolve the transaction:\n"+conflict)
+		}
+		replacing := map[string]bool{}
+		for _, x := range erased {
+			replacing[x] = true
+		}
+		return runner.Output{Code: 1, Stdout: []byte(d.table(names, erased, replacing))}, &runner.ExitError{Cmd: c.String(), Code: 1}
+	})
+	f.OnFunc("dnf5 swap --assumeno", func(c runner.Cmd) (runner.Output, error) {
+		pos := slices.DeleteFunc(slices.Clone(c.Argv[3:]), func(a string) bool { return strings.HasPrefix(a, "-") })
+		old, name := pos[0], pos[1]
+		_, missing, erased, _ := d.resolve(append(slices.Clone(c.Argv[3:len(c.Argv)-2]), name))
+		if len(missing) > 0 {
+			return failed(c, noMatch(missing))
+		}
+		remove := append([]string{old}, slices.DeleteFunc(erased, func(x string) bool { return x == old })...)
+		replacing := map[string]bool{}
+		for _, x := range remove[1:] {
+			replacing[x] = true
+		}
+		return runner.Output{Code: 1, Stdout: []byte(d.table([]string{name}, remove, replacing))}, &runner.ExitError{Cmd: c.String(), Code: 1}
+	})
+	f.OnFunc("dnf5 swap -y", func(c runner.Cmd) (runner.Output, error) {
+		if d.failSwap != "" {
+			return failed(c, d.failSwap)
+		}
+		pos := slices.DeleteFunc(slices.Clone(c.Argv[3:]), func(a string) bool { return strings.HasPrefix(a, "-") })
+		old, name := pos[0], pos[1]
+		_, missing, erased, _ := d.resolve(append(slices.Clone(c.Argv[3:len(c.Argv)-2]), name))
+		if len(missing) > 0 {
+			return failed(c, noMatch(missing))
+		}
+		delete(d.installed, old)
+		for _, x := range erased {
+			delete(d.installed, x)
+		}
+		d.installed[name] = "1.0-1.fc45"
 		return out("")
 	})
 	f.OnFunc("dnf5 remove --assumeno", func(c runner.Cmd) (runner.Output, error) {
@@ -465,7 +589,7 @@ func TestDnfGroupsHoldsAndAdoption(t *testing.T) {
 	if got := summary(p); got != "create packages.system:@development-tools; adopt packages.system:htop; create packages.system:jq" {
 		t.Fatalf("plan: %s", got)
 	}
-	want := []string{"sudo dnf5 install -y -q @development-tools jq", "sudo dnf5 mark user htop", "sudo dnf5 versionlock add jq"}
+	want := []string{"sudo dnf5 install -y -q @development-tools jq", "sudo dnf5 mark user -y htop", "sudo dnf5 versionlock add jq"}
 	if got := h.fake.Mutations(); !slices.Equal(got, want) {
 		t.Fatalf("mutations:\n got %v\nwant %v", got, want)
 	}
@@ -496,7 +620,7 @@ func TestDnfGroupsHoldsAndAdoption(t *testing.T) {
 }
 
 func newDnf(h *harness, installed map[string]string) *dnf {
-	d := &dnf{installed: installed, locked: map[string]bool{}, groups: map[string]bool{}, environments: map[string]bool{}, user: map[string]bool{}, protects: map[string]string{}}
+	d := &dnf{installed: installed, locked: map[string]bool{}, groups: map[string]bool{}, environments: map[string]bool{}, user: map[string]bool{}, protects: map[string]string{}, provides: map[string]string{}, conflicts: map[string][]string{}}
 	d.wire(h.fake)
 	return d
 }

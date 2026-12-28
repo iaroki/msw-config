@@ -32,14 +32,19 @@ func TestGenerate(t *testing.T) {
 		t.Error("loader fields leaked into the schema")
 	}
 	for name, path := range map[string][]string{
-		"services":  {"properties", "services", "additionalProperties"},
-		"users":     {"properties", "users", "items"},
-		"repos.apt": {"properties", "repos", "properties", "apt", "additionalProperties"},
-		"repos.dnf": {"properties", "repos", "properties", "dnf", "additionalProperties"},
+		"services":      {"properties", "services", "additionalProperties"},
+		"users":         {"properties", "users", "items"},
+		"repos.apt":     {"properties", "repos", "properties", "apt", "additionalProperties"},
+		"repos.dnf":     {"properties", "repos", "properties", "dnf", "additionalProperties"},
+		"repos.release": {"properties", "repos", "properties", "release", "additionalProperties"},
 	} {
 		if get(m, append(path, "properties", "when")...) == nil {
 			t.Errorf("%s entries lack when, which the loader accepts", name)
 		}
+	}
+	full, _ := get(m, "properties", "packages", "properties", "system", "properties", "install", "items", "anyOf").([]any)
+	if len(full) < 2 || get(full[1], "properties", "replaces") == nil || get(full[1], "properties", "exclude_packages") == nil || get(full[1], "properties", "weak_deps") == nil {
+		t.Error("package items lack the dnf transaction options")
 	}
 	if get(m, "properties", "packages", "properties", "system", "properties", "install", "items", "anyOf") == nil {
 		t.Error("package items need anyOf: a full form with string values also matches the per-distro form")

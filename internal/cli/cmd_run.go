@@ -258,7 +258,9 @@ func confirmRisky(s *app.Session, p *engine.Plan, only map[resource.Address]bool
 	c := s.Config.Config.Apply
 	collateral := map[string][]string{}
 	for _, ch := range p.Pending() {
-		collateral[ch.Addr.Module] = append(collateral[ch.Addr.Module], ch.Collateral...)
+		if ch.Action.IsRemoval() {
+			collateral[ch.Addr.Module] = append(collateral[ch.Addr.Module], ch.Collateral...)
+		}
 	}
 	asked := map[string]bool{}
 	for _, ch := range p.Pending() {
@@ -270,6 +272,8 @@ func confirmRisky(s *app.Session, p *engine.Plan, only map[resource.Address]bool
 		case ch.Action.IsRemoval() && len(collateral[m]) > 0 && !c.AllowCollateral && !asked[m]:
 			asked[m] = true
 			q = fmt.Sprintf("The %s removals also remove %s. Continue?", m, strings.Join(collateral[m], ", "))
+		case !ch.Action.IsRemoval() && len(ch.Collateral) > 0 && !c.AllowCollateral:
+			q = fmt.Sprintf("%s %s also removes %s. Continue?", ch.Label, ch.Addr, strings.Join(ch.Collateral, ", "))
 		case ch.Downgrade && !c.AllowDowngrade:
 			q = fmt.Sprintf("Downgrade %s (%s)?", ch.Addr, ch.Detail)
 		default:

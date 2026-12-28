@@ -213,7 +213,7 @@ func (m *Mod) observe(ctx context.Context, rt *modules.Runtime) error {
 		return err
 	}
 	apps := ParseList(out)
-	out, err = m.run(ctx, rt, "", false, "remotes", "--columns=name,options")
+	out, err = m.run(ctx, rt, "", false, "remotes", "--show-disabled", "--columns=name,options")
 	if err != nil {
 		return err
 	}

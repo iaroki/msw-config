@@ -29,15 +29,24 @@ repos:
     - "atim/starship"
   enable:
     - "fedora-cisco-openh264"
+  release:
+    rpmfusion-free:
+      package: "rpmfusion-free-release"
+      url: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
+      key_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
 
 packages:
   system:
     install:
       - { debian: "7zip", fedora: "p7zip-plugins" }
       - "alacritty"
+      - name: "ffmpeg"
+        replaces:
+          - "ffmpeg-free"
+          - "lib*-free"
+        requires:
+          - "repos.release:rpmfusion-free"
       - "git"
-      - name: "rpmfusion-free-release"
-        source: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
       - "starship"
       - name: "terraform"
         repo: "hashicorp"

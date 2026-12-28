@@ -12,7 +12,7 @@ import (
 )
 
 var privilegedModules = map[string]bool{
-	"system": true, "repos.apt": true, "repos.dnf": true, "repos.copr": true, "repos.enable": true,
+	"system": true, "repos.apt": true, "repos.dnf": true, "repos.copr": true, "repos.enable": true, "repos.release": true,
 	"packages.system": true, "users": true, "services": true, "packages.flatpak": true, "packages.flatpak.remote": true,
 }
 

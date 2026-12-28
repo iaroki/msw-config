@@ -60,6 +60,8 @@ var (
 	addrRe     = regexp.MustCompile(`^[a-z][a-z.]*:.+$`)
 	selectorRe = regexp.MustCompile(`^[a-z][a-z.]*(:.+)?$`)
 	modeRe     = regexp.MustCompile(`^0?[0-7]{3,4}$`)
+
+	fingerprintRe = regexp.MustCompile(`^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$`)
 )
 
 // secretFields hold secrets by design; they stay sensitive even in a SOPS file encrypted as a whole.
@@ -133,6 +135,9 @@ func Validate(s *Spec, f facts.Facts) Issues {
 			} else {
 				owner[it.Name] = mgr
 			}
+			if opts := it.DnfOnly(); len(opts) > 0 && mgr != "system" {
+				add(Error, it.Pos, "packages.%s: %s: %s is only supported in packages.system on dnf", mgr, it.Name, strings.Join(opts, ", "))
+			}
 			switch mgr {
 			case "brew":
 				if it.Version != "" {
@@ -149,6 +154,10 @@ func Validate(s *Spec, f facts.Facts) Issues {
 				if it.Source != "" && !strings.HasPrefix(it.Source, "https://") {
 					add(Error, it.Pos, "packages.system: %s: source must be an https URL", it.Name)
 				}
+				if opts := it.DnfOnly(); len(opts) > 0 && aptActive {
+					add(Error, it.Pos, "packages.system: %s: %s is dnf-only; skip the item on apt with when:", it.Name, strings.Join(opts, ", "))
+				}
+				checkItemOptions(it, add)
 				if it.Repo != "" {
 					_, apt := s.Repos.Apt[it.Repo]
 					_, dnf := s.Repos.Dnf[it.Repo]
@@ -162,6 +171,9 @@ func Validate(s *Spec, f facts.Facts) Issues {
 			}
 			checkRequires(it.Requires, it.Pos, add)
 		}
+	}
+	if s.Packages.System != nil {
+		checkReplaces(s.Packages.System.Install, add)
 	}
 	if fp := s.Packages.Flatpak; fp != nil && fp.Scope != "" && fp.Scope != "system" && fp.Scope != "user" {
 		add(Error, at("packages", "flatpak", "scope"), "packages.flatpak.scope must be \"system\" or \"user\"")
@@ -188,6 +200,32 @@ func Validate(s *Spec, f facts.Facts) Issues {
 		}
 		if r.Gpgkey != "" && r.KeyFingerprint == "" {
 			add(Warning, r.Pos, "repos.dnf.%s: key_fingerprint is missing; the key is not verified", name)
+		}
+		checkRequires(r.Requires, r.Pos, add)
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.Repos.Release)) {
+		r := s.Repos.Release[name]
+		if dnfActive && (r.Package == "" || r.URL == "") {
+			add(Error, r.Pos, "repos.release.%s: set package and url", name)
+		}
+		if r.URL != "" && !strings.HasPrefix(r.URL, "https://") {
+			add(Error, r.Pos, "repos.release.%s: url must use https", name)
+		}
+		if r.KeyURL != "" && !strings.HasPrefix(r.KeyURL, "https://") {
+			add(Error, r.Pos, "repos.release.%s: key_url must use https", name)
+		}
+		switch fp := strings.Join(strings.Fields(r.KeyFingerprint), ""); {
+		case fp == "":
+			add(Error, r.Pos, "repos.release.%s: key_fingerprint is required; msw checks the package signature against it", name)
+		case !fingerprintRe.MatchString(fp):
+			add(Error, r.Pos, "repos.release.%s: key_fingerprint must be 40 or 64 hex digits", name)
+		}
+		if sec := s.Packages.System; dnfActive && sec != nil && r.Package != "" {
+			for _, it := range sec.Install {
+				if it.Name == r.Package {
+					add(Error, it.Pos, "packages.system: %s is managed by repos.release.%s; remove it from install", it.Name, name)
+				}
+			}
 		}
 		checkRequires(r.Requires, r.Pos, add)
 	}
@@ -299,6 +337,53 @@ func CheckEncrypted(s *Spec) Issues {
 		is = append(is, Issue{Level: Error, Pos: pos, Msg: fmt.Sprintf("secrets.%s is plaintext; encrypt it with \"msw secret encrypt\" or set secrets.require_encrypted: false", name)})
 	}
 	return is
+}
+
+// checkItemOptions checks the dnf transaction options of one packages.system item.
+func checkItemOptions(it PkgItem, add func(Level, ytree.Pos, string, ...any)) {
+	if len(it.Replaces) > 0 && strings.HasPrefix(it.Name, "@") {
+		add(Error, it.Pos, "packages.system: %s: replaces is not supported on a group", it.Name)
+	}
+	for _, r := range it.Replaces {
+		switch ok, err := path.Match(r, it.Name); {
+		case r == "" || strings.HasPrefix(r, "-") || err != nil:
+			add(Error, it.Pos, "packages.system: %s: replaces entry %q is not a package name or glob", it.Name, r)
+		case ok:
+			add(Error, it.Pos, "packages.system: %s: replaces entry %q matches the package itself", it.Name, r)
+		}
+	}
+	for _, x := range it.ExcludePackages {
+		if x == "" || strings.HasPrefix(x, "-") {
+			add(Error, it.Pos, "packages.system: %s: exclude_packages entry %q is not a package name or glob", it.Name, x)
+		}
+	}
+}
+
+// replacedBy reports whether a replaces list matches name.
+func replacedBy(replaces []string, name string) bool {
+	for _, r := range replaces {
+		if ok, _ := path.Match(r, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// checkReplaces reports install items that another item replaces, and items that replace each other.
+func checkReplaces(items []PkgItem, add func(Level, ytree.Pos, string, ...any)) {
+	for i, a := range items {
+		for j, b := range items {
+			if i == j || !replacedBy(a.Replaces, b.Name) {
+				continue
+			}
+			switch {
+			case !replacedBy(b.Replaces, a.Name):
+				add(Error, b.Pos, "packages.system: %s is in install and also replaced by %s", b.Name, a.Name)
+			case i < j:
+				add(Error, a.Pos, "packages.system: circular replacement: %s and %s replace each other", a.Name, b.Name)
+			}
+		}
+	}
 }
 
 func checkRequires(reqs []string, pos ytree.Pos, add func(Level, ytree.Pos, string, ...any)) {

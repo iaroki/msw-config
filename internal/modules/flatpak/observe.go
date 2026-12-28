@@ -51,7 +51,7 @@ func ParseList(out []byte) []App {
 	return apps
 }
 
-// ParseRemotes reads "flatpak remotes --columns=name,options".
+// ParseRemotes reads "flatpak remotes --show-disabled --columns=name,options".
 func ParseRemotes(out []byte) []Remote {
 	var rs []Remote
 	for _, l := range lines(out) {

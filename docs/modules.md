@@ -9,7 +9,8 @@ Every resource has an address `<module>:<id>`. Modules plan in rank order; the d
 | `repos.dnf` | `repos.dnf:<name>` | dnf, dnf5 | delete the repo file |
 | `repos.copr` | `repos.copr:<owner/project>` | dnf, dnf5 | `dnf copr remove` |
 | `repos.enable` | `repos.enable:<id>` | dnf, dnf5 | restore the previous enabled flag |
-| `packages.system` | `packages.system:<name>` | apt, dnf, dnf5 | uninstall (created or adopted, hold released first); implicit ones are forgotten |
+| `repos.release` | `repos.release:<name>` | dnf, dnf5 | `dnf remove` of the release package |
+| `packages.system` | `packages.system:<name>` | apt, dnf, dnf5 | uninstall (created or adopted, hold released first); implicit ones are forgotten; an item with `replaces` swaps back to its primary old package |
 | `packages.brew` | `packages.brew:<name>`, `packages.brew.tap:<tap>`, `packages.brew:@bootstrap` | macOS, Linux | uninstall; untap when unused |
 | `packages.flatpak` | `packages.flatpak:<app>`, `packages.flatpak.remote:<name>` | Linux | uninstall apps; forget remotes |
 | `users` | `users:<user>/group/<g>`, `users:<user>/shell`, `users:<user>/remove_group/<g>` | Linux | keep group membership; restore the previous shell |
@@ -19,7 +20,7 @@ Every resource has an address `<module>:<id>`. Modules plan in rank order; the d
 
 ## Inferred dependencies
 
-- Packages wait for the repos of their backend; `repo: "<name>"` adds a hard edge to that repo.
+- Packages wait for the repos of their backend, including `repos.release` on dnf; `repo: "<name>"` adds a hard edge to that repo.
 - `users:<u>/group/<g>` requires `packages.system:<g>` when the spec installs it; otherwise the group must exist.
 - `services:<unit>` requires `package:` or a package with the unit's name; otherwise the unit must exist.
 - `dconf:/org/gnome/shell/extensions/<ext>/*` requires `packages.system:gnome-shell-extension-<ext>` when the spec installs it.

@@ -230,12 +230,26 @@ repos:
     - "atim/starship"
   enable:
     - "fedora-cisco-openh264"
+  release:
+    rpmfusion-free:
+      package: "rpmfusion-free-release"
+      url: "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm"
+      key_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
+    rpmfusion-nonfree:
+      package: "rpmfusion-nonfree-release"
+      url: "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${facts.version}.noarch.rpm"
+      key_fingerprint: "79BD B88F 9BBF 7391 0FD4 095B 6A2A F961 9484 3C65"
 ```
 
 - apt repos become deb822 files `/etc/apt/sources.list.d/msw-<name>.sources` with a keyring in `/etc/apt/keyrings/`. The key comes from `key_url` or an inline `key:`, and msw checks `key_fingerprint` before trusting it.
 - dnf repos become `/etc/yum.repos.d/msw-<name>.repo`. Inline `source:` works for both when you need full control.
 - Private repos take `auth: { login, password }`; put the password in a secret (see [Secrets](#secrets)).
 - The section for the other package manager is skipped and need not be complete, so one layer can carry apt and dnf variants.
+- `release` installs a repo that ships as a release package (RPM Fusion, EPEL-style repos). msw downloads `url`, checks that the package is the named `package` and that its signature verifies against `key_fingerprint`, imports that key into rpm and installs the file with dnf. Nothing is installed when the check fails. The key comes from the package itself (its `/etc/pki/rpm-gpg/` files) unless `key_url` names it; only a key with the given fingerprint is trusted. The fingerprints above are the RPM Fusion keys for Fedora 33 and later, from <https://rpmfusion.org/keys>.
+- A release repo counts as present when its exact package is installed and the repos of its `.repo` files are enabled. A disabled one is repaired by enabling those repos, so a hand-made setup is adopted without reinstalling. After a change msw refreshes their metadata.
+- Packages from a release repo name it in `requires:` (for example `"repos.release:rpmfusion-free"`). Until the repo exists their availability is shown as "resolved after repo setup" and checked again right before their transaction.
+- Dropping a release repo removes its package with `dnf remove`. That is blocked while a package the spec installs still comes from one of its repos.
+- A release package that `packages.system` used to install is handed over to `repos.release` without being reinstalled. apt skips `repos.release`.
 
 ### Packages
 
@@ -270,9 +284,46 @@ packages:
       - "org.mozilla.firefox"
 ```
 
-- Item forms: a plain name, a per-distro map (a missing distro skips the item there), or the full form with `name`, `version`, `hold`, `repo`, `source`, `sha256`, `when`, `requires`.
+- Item forms: a plain name, a per-distro map (a missing distro skips the item there), or the full form with `name`, `version`, `hold`, `repo`, `source`, `sha256`, `when`, `requires`, and on dnf `replaces`, `weak_deps`, `exclude_packages`.
 - On dnf, `@name` installs a comps group and `@^name` an environment group.
-- A name that another package provides (`vim` is `vim-enhanced` on Fedora) is matched to the installed provider.
+- A name that another package provides (`vim` is `vim-enhanced` on Fedora) is matched to the installed provider. Items with `replaces` are matched by exact name only, so a package that merely provides `ffmpeg` never counts as `ffmpeg`.
+- Plan checks that every package to install exists in the enabled repos and that dnf can resolve it, so a misspelled name (`gstreamer1-plugins-libav` instead of `gstreamer1-plugin-libav`) is blocked at plan time instead of failing the apply.
+
+#### Replacing packages (dnf)
+
+```yaml
+packages:
+  system:
+    install:
+      - name: "ffmpeg"
+        replaces:
+          - "ffmpeg-free"
+          - "lib*-free"
+        requires:
+          - "repos.release:rpmfusion-free"
+      - name: "intel-media-driver"
+        replaces:
+          - "libva-intel-media-driver"
+        requires:
+          - "repos.release:rpmfusion-nonfree"
+      - name: "@multimedia"
+        weak_deps: false
+        exclude_packages:
+          - "PackageKit-gstreamer-plugin"
+          - "libva-intel-media-driver"
+        requires:
+          - "packages.system:ffmpeg"
+          - "packages.system:intel-media-driver"
+```
+
+- `replaces` lists packages the item takes the place of, by exact RPM name or glob. The first exact name is the primary old package.
+- Old installed and target missing: one atomic `dnf swap <old> <new> --allowerasing`, shown as `~ ffmpeg (replaces ffmpeg-free)` with every erased package listed under it. Target already installed: adopted. Neither installed: installed with `--allowerasing`. Both installed: the old package is removed.
+- Globs only permit removals within that transaction; they never remove anything on their own. `--allowerasing` is used only for items with `replaces`.
+- Each swap is simulated at plan time. Anything it would erase that `replaces` does not match is collateral (see [Safety rails](#safety-rails)).
+- A failed swap leaves state unchanged and reports dnf's error; the next run plans it again. If the old package comes back later, the plan shows the swap again.
+- Dropping the item swaps back to the primary old package. Anything else the swap back erases, such as libraries the replacement brought in (RPM Fusion's `ffmpeg-libs`), is collateral.
+- `weak_deps: false` installs without weak dependencies (`--setopt=install_weak_deps=False`). `exclude_packages` passes `--exclude=` for that item's transaction only; it is separate from the section's `exclude:` list. Excluded group packages are not drift. Items with different options never share a transaction.
+- A package both in `install` and matched by another item's `replaces`, two items that replace each other, and `replaces` on a group are validation errors. These options are dnf-only: on apt, skip the item with `when:`.
 - `version` is an exact version or a glob; msw installs or downgrades to reach it. `hold: true` locks the package (`apt-mark hold`, `dnf versionlock`, `brew pin`, `flatpak mask`). Brew does not support `version`; use a versioned formula such as `postgresql@16`.
 - `remove:` uninstalls packages even though msw never installed them. Globs match installed packages.
 - A package you drop from `install` is uninstalled if msw installed or adopted it. Packages pulled in as dependencies are kept.
@@ -624,7 +675,8 @@ With the schema in place, editors that use yaml-language-server complete and che
 ## Safety rails
 
 - **Protected packages.** Removing an Essential package, one with priority required or important (on Fedora: core packages such as `systemd`, `glibc`, `dnf`, `rpm`, `kernel*`, plus dnf's protected packages), or a package in `removal.protected` is blocked (exit 3) when you name it in `remove:` or drop it from the spec. A glob or `exclusive: true` that matches one keeps it and prints a notice.
-- **Collateral removals.** Before uninstalling, msw simulates the removal and lists what else would go. It is always blocked when that includes a protected package as above, a held package, or a package the spec installs. Otherwise interactive mode asks; auto mode needs `--allow-collateral`, which also lifts the `removal.max_collateral` limit. The packages of a dnf group you remove are listed but do not count as collateral.
+- **Collateral removals.** Before uninstalling, msw simulates the removal and lists what else would go. It is always blocked when that includes a protected package as above, a held package, or a package the spec installs. Otherwise interactive mode asks; auto mode needs `--allow-collateral`, which also lifts the `removal.max_collateral` limit. The packages of a dnf group you remove are listed but do not count as collateral. The same rules apply to what a `replaces` swap erases beyond its `replaces` list, and to what removing a release repo package takes, except other release packages removed in the same run.
+- **Release repo keys.** A release package whose signature does not verify against `key_fingerprint` stops before anything is installed.
 - **The privilege tool.** Removing `sudo` (or `doas`) while msw uses it is always blocked.
 - **Downgrades** to reach a pinned version ask, or need `--allow-downgrade` in auto mode.
 - **File conflicts** never overwrite your edits silently (see [Files](#files)).

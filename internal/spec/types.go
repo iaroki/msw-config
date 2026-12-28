@@ -60,10 +60,11 @@ type System struct {
 }
 
 type Repos struct {
-	Apt    map[string]AptRepo `json:"apt,omitempty"`
-	Dnf    map[string]DnfRepo `json:"dnf,omitempty"`
-	Copr   []string           `json:"copr,omitempty"`
-	Enable []string           `json:"enable,omitempty"`
+	Apt     map[string]AptRepo     `json:"apt,omitempty"`
+	Dnf     map[string]DnfRepo     `json:"dnf,omitempty"`
+	Release map[string]ReleaseRepo `json:"release,omitempty"`
+	Copr    []string               `json:"copr,omitempty"`
+	Enable  []string               `json:"enable,omitempty"`
 }
 
 type RepoAuth struct {
@@ -101,6 +102,16 @@ type DnfRepo struct {
 	Pos            ytree.Pos `json:"-" ytree:"pos"`
 }
 
+// ReleaseRepo is a dnf repo shipped as a release package, such as rpmfusion-free-release.
+type ReleaseRepo struct {
+	Package        string    `json:"package"`
+	URL            string    `json:"url"`
+	KeyFingerprint string    `json:"key_fingerprint"`
+	KeyURL         string    `json:"key_url,omitempty"`
+	Requires       []string  `json:"requires,omitempty"`
+	Pos            ytree.Pos `json:"-" ytree:"pos"`
+}
+
 type Packages struct {
 	System  *PkgSection     `json:"system,omitempty"`
 	Brew    *BrewSection    `json:"brew,omitempty"`
@@ -134,19 +145,38 @@ type FlatpakRemote struct {
 
 // PkgItem is a package in any of its three forms, normalized to the full form.
 type PkgItem struct {
-	Name     string    `json:"name"`
-	Version  string    `json:"version,omitempty"`
-	Hold     bool      `json:"hold,omitempty"`
-	Repo     string    `json:"repo,omitempty"`
-	Source   string    `json:"source,omitempty"`
-	Sha256   string    `json:"sha256,omitempty"`
-	Kind     string    `json:"kind,omitempty"`
-	Branch   string    `json:"branch,omitempty"`
-	Commit   string    `json:"commit,omitempty"`
-	Remote   string    `json:"remote,omitempty"`
-	Args     []string  `json:"args,omitempty"`
-	Requires []string  `json:"requires,omitempty"`
-	Pos      ytree.Pos `json:"-" ytree:"pos"`
+	Name    string   `json:"name"`
+	Version string   `json:"version,omitempty"`
+	Hold    bool     `json:"hold,omitempty"`
+	Repo    string   `json:"repo,omitempty"`
+	Source  string   `json:"source,omitempty"`
+	Sha256  string   `json:"sha256,omitempty"`
+	Kind    string   `json:"kind,omitempty"`
+	Branch  string   `json:"branch,omitempty"`
+	Commit  string   `json:"commit,omitempty"`
+	Remote  string   `json:"remote,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	// Replaces, WeakDeps and ExcludePackages are dnf-only transaction options.
+	Replaces        []string  `json:"replaces,omitempty"`
+	WeakDeps        *bool     `json:"weak_deps,omitempty"`
+	ExcludePackages []string  `json:"exclude_packages,omitempty"`
+	Requires        []string  `json:"requires,omitempty"`
+	Pos             ytree.Pos `json:"-" ytree:"pos"`
+}
+
+// DnfOnly names the dnf-only options an item sets.
+func (p PkgItem) DnfOnly() []string {
+	var out []string
+	if len(p.Replaces) > 0 {
+		out = append(out, "replaces")
+	}
+	if p.WeakDeps != nil {
+		out = append(out, "weak_deps")
+	}
+	if len(p.ExcludePackages) > 0 {
+		out = append(out, "exclude_packages")
+	}
+	return out
 }
 
 func (p *PkgItem) UnmarshalYTree(n *ytree.Node) error {

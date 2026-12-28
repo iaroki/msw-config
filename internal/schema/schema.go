@@ -64,6 +64,9 @@ func mapper(t reflect.Type) *jsonschema.Schema {
 			"repo", str(), "source", &jsonschema.Schema{Type: "string", Description: "https URL of a .deb or .rpm"}, "sha256", str(),
 			"kind", &jsonschema.Schema{Type: "string", Enum: []any{"formula", "cask"}},
 			"branch", str(), "commit", str(), "remote", str(), "args", strList(),
+			"replaces", &jsonschema.Schema{Type: "array", Items: str(), Description: "dnf: packages this one replaces, by exact name or glob; the first plain name is swapped out with dnf swap --allowerasing"},
+			"weak_deps", &jsonschema.Schema{Type: "boolean", Description: "dnf: install weak dependencies (install_weak_deps)"},
+			"exclude_packages", &jsonschema.Schema{Type: "array", Items: str(), Description: "dnf: packages to leave out of this transaction (--exclude)"},
 			"requires", strList(), "when", whenSchema,
 		), Required: []string{"name"}, AdditionalProperties: jsonschema.FalseSchema}
 		return &jsonschema.Schema{AnyOf: []*jsonschema.Schema{str(), full, perDistro()}}
@@ -84,7 +87,7 @@ func mapper(t reflect.Type) *jsonschema.Schema {
 
 func whenField(t reflect.Type) []reflect.StructField {
 	switch t {
-	case reflect.TypeFor[spec.User](), reflect.TypeFor[spec.Service](), reflect.TypeFor[spec.AptRepo](), reflect.TypeFor[spec.DnfRepo]():
+	case reflect.TypeFor[spec.User](), reflect.TypeFor[spec.Service](), reflect.TypeFor[spec.AptRepo](), reflect.TypeFor[spec.DnfRepo](), reflect.TypeFor[spec.ReleaseRepo]():
 		return []reflect.StructField{{Name: "When", Type: reflect.TypeFor[whenMarker](), Tag: `json:"when,omitempty"`}}
 	}
 	return nil

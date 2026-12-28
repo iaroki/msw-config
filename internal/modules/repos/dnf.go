@@ -426,14 +426,11 @@ func (m *Mod) observeEnable(ctx context.Context, rt *modules.Runtime, id string)
 	if !isDnf(rt.Facts.SystemPM) {
 		return &resource.Live{}, nil
 	}
-	if m.enabled == nil {
-		out, err := rt.Cmd(ctx, runner.Cmd{Argv: []string{dnfBin(rt), "repolist", "--enabled", "-q"}})
-		if err != nil {
-			return nil, err
-		}
-		m.enabled = parseRepolist(out.Stdout)
+	enabled, err := m.repolist(ctx, rt)
+	if err != nil {
+		return nil, err
 	}
-	on := m.enabled[id]
+	on := enabled[id]
 	return &resource.Live{Exists: on, Attrs: resource.Attrs{"enabled": on}}, nil
 }
 

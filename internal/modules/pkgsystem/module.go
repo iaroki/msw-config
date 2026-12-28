@@ -135,7 +135,7 @@ func repoModules(pm string) []string {
 	if pm == "apt" {
 		return []string{"repos.apt"}
 	}
-	return []string{"repos.dnf", "repos.copr", "repos.enable"}
+	return []string{"repos.dnf", "repos.copr", "repos.enable", "repos.release"}
 }
 
 func (m *Mod) Edges(rt *modules.Runtime, inv *modules.Inventory) []graph.Edge {
@@ -181,7 +181,7 @@ func (m *Mod) Observe(ctx context.Context, rt *modules.Runtime, q *modules.Query
 	for _, a := range q.Addrs {
 		names = append(names, a.ID)
 	}
-	found, err := lookup(ctx, b, inst, names)
+	found, err := lookup(ctx, b, inst, names, exactNames(rt))
 	if err != nil {
 		return nil, err
 	}
@@ -238,9 +238,9 @@ func (m *Mod) Observe(ctx context.Context, rt *modules.Runtime, q *modules.Query
 }
 
 // lookup finds the installed package behind each name: the package itself (apt "name:arch" included),
-// the package that provides it (apt virtual packages, rpm provides), or for "@group" and "@^environment"
-// an installed dnf group.
-func lookup(ctx context.Context, b Backend, inst map[string]Pkg, names []string) (map[string]*Pkg, error) {
+// the package that provides it (apt virtual packages, rpm provides) unless the name is in exact, or for
+// "@group" and "@^environment" an installed dnf group.
+func lookup(ctx context.Context, b Backend, inst map[string]Pkg, names []string, exact map[string]bool) (map[string]*Pkg, error) {
 	found := map[string]*Pkg{}
 	var provided, groups []string
 	for _, n := range names {
@@ -253,9 +253,10 @@ func lookup(ctx context.Context, b Backend, inst map[string]Pkg, names []string)
 			found[n] = &p
 			continue
 		}
-		if strings.HasPrefix(n, "@") {
+		switch {
+		case strings.HasPrefix(n, "@"):
 			groups = append(groups, n)
-		} else {
+		case !exact[n]:
 			provided = append(provided, n)
 		}
 	}
@@ -337,6 +338,11 @@ func (m *Mod) Plan(_ context.Context, rt *modules.Runtime, it *modules.PlanItem)
 			}
 		case resource.Delete:
 			origin := it.State.String("origin")
+			if owner := releaseOwner(rt, it.Addr.ID); owner != "" {
+				c.Action, c.Label, c.StateOnly = resource.Forget, "forget", true
+				c.Detail = "now managed by repos.release." + owner + "; kept installed"
+				break
+			}
 			if origin == "implicit" {
 				c.Action, c.Label, c.StateOnly = resource.Forget, "forget", true
 				c.Detail = "implicit dependency no longer needed; kept installed"
@@ -344,6 +350,10 @@ func (m *Mod) Plan(_ context.Context, rt *modules.Runtime, it *modules.PlanItem)
 			}
 			c.Label = "uninstall"
 			c.Detail = "removed from spec (" + origin + ")"
+			if isSwapBack(c) {
+				c.Label = "swap back"
+				c.Detail = "restores " + restoreOf(c) + " (removed from spec)"
+			}
 			if why := guarded(rt, pkg); why != "" {
 				c.Blocked = pkg.Name + " " + why
 			}
@@ -381,6 +391,9 @@ func (m *Mod) Plan(_ context.Context, rt *modules.Runtime, it *modules.PlanItem)
 		c.Detail = c.Reason
 	case resource.Adopt:
 		c.Detail = "already installed"
+		if pkg.Name != "" && pkg.Name != it.Addr.ID && !strings.HasPrefix(it.Addr.ID, "@") && baseName(pkg.Name) != baseName(it.Addr.ID) {
+			c.Detail = "already installed as " + pkg.Name + ", which provides " + it.Addr.ID
+		}
 		c.NewState = record(it.Desired, pkg, "adopted")
 	case resource.Update:
 		c.Label = "update"
@@ -401,10 +414,16 @@ func (m *Mod) Plan(_ context.Context, rt *modules.Runtime, it *modules.PlanItem)
 	case resource.Noop:
 		if it.InState {
 			c.NewState = record(it.Desired, pkg, it.State.String("origin"))
+			if r := it.State.String("replaced"); r != "" && len(item.Replaces) > 0 {
+				c.NewState["replaced"] = r
+			}
 			if it.State.String("origin") == "implicit" && !it.Desired.Implicit {
 				c.Action, c.Label, c.Detail, c.StateOnly = resource.Adopt, "adopt", "now listed in the spec", true
 			}
 		}
+	}
+	if len(item.Replaces) > 0 {
+		m.planReplace(it, c)
 	}
 	if it.Desired.Implicit && c.Action != resource.Noop {
 		c.Detail = strings.TrimSpace(c.Detail + " (implicit)")
@@ -463,15 +482,35 @@ var protectedSystem = []string{"systemd", "glibc", "dnf", "dnf5", "rpm", "sudo",
 // install resolves them again after the refresh.
 func (m *Mod) Preflight(ctx context.Context, rt *modules.Runtime, cs []*resource.Change) error {
 	b := m.Backend(rt)
-	var removals []*resource.Change
+	var removals, missing []*resource.Change
 	for _, c := range cs {
 		switch {
+		case isSwapBack(c):
+			if c.Blocked == "" {
+				if err := m.previewReplace(ctx, rt, b, c); err != nil {
+					return err
+				}
+			}
 		case c.Action.IsRemoval():
 			removals = append(removals, c)
-		case c.Desired != nil && c.Action != resource.Forget && needsInstall(c):
-			m.previewPin(ctx, rt, b, c)
+		case c.Desired != nil && c.Action != resource.Forget:
+			if needsInstall(c) {
+				m.previewPin(ctx, rt, b, c)
+			}
+			switch _, live := livePkg(c); {
+			case m.isReplace(c, m.installed):
+				if olds := installedOlds(itemOf(c), m.installed); len(olds) > 0 && !live && !strings.HasPrefix(c.Detail, "replaces ") {
+					c.Detail = joinDetail("replaces "+strings.Join(olds, ", "), c.Detail)
+				}
+				if err := m.previewReplace(ctx, rt, b, c); err != nil {
+					return err
+				}
+			case !live && itemOf(c).Source == "":
+				missing = append(missing, c)
+			}
 		}
 	}
+	m.checkAvailable(ctx, rt, b, missing)
 	if len(removals) == 0 {
 		return nil
 	}
@@ -494,7 +533,7 @@ func (m *Mod) previewPin(ctx context.Context, rt *modules.Runtime, b Backend, c 
 		return
 	}
 	c.Detail = pinDetail(item, v)
-	if p, live := livePkg(c); live && b.Compare(v, p.Version) < 0 {
+	if p, live := livePkg(c); live && b.Compare(v, p.Version) < 0 && len(installedOlds(item, m.installed)) == 0 {
 		c.Downgrade = true
 		c.Label = "downgrade"
 		c.Detail = p.Version + " -> " + pinDetail(item, v)
@@ -577,37 +616,15 @@ func (m *Mod) checkRemovals(ctx context.Context, rt *modules.Runtime, b Backend,
 			return err
 		}
 	}
-	kept, err := m.kept(ctx, rt, b)
+	block, err := m.collateralBlock(ctx, rt, b, collateral, counted, "removal")
 	if err != nil {
 		return err
 	}
-	maxCollateral := 5
-	if rt.Config != nil {
-		maxCollateral = rt.Config.Removal.MaxCollateral
-	}
-	var blockers []string
 	cnames := make([]string, 0, len(collateral))
 	for _, p := range collateral {
 		cnames = append(cnames, p.Name)
-		switch why := guarded(rt, p); {
-		case why != "":
-			blockers = append(blockers, p.Name+" "+why)
-		case p.Held:
-			blockers = append(blockers, p.Name+" is held")
-		case kept[baseName(p.Name)]:
-			blockers = append(blockers, p.Name+" is installed by the spec")
-		}
 	}
 	sort.Strings(cnames)
-	block := ""
-	switch {
-	case len(blockers) > 0:
-		block = "collateral removal: " + strings.Join(blockers, ", ")
-	case counted > maxCollateral && !rt.Opts.AllowCollateral:
-		block = fmt.Sprintf("removal also takes %d other packages (max_collateral %d); use --allow-collateral", counted, maxCollateral)
-	case counted > 0 && !rt.Opts.AllowCollateral && !rt.Opts.Interactive:
-		block = "removal also takes other packages; use --allow-collateral"
-	}
 	// The simulation covers the whole batch, so the note goes on the first removal.
 	first := pending[0]
 	first.Collateral = cnames
@@ -652,7 +669,7 @@ func (m *Mod) kept(ctx context.Context, rt *modules.Runtime, b Backend) (map[str
 	for _, it := range section(rt).Install {
 		names = append(names, it.Name)
 	}
-	found, err := lookup(ctx, b, m.installed, names)
+	found, err := lookup(ctx, b, m.installed, names, exactNames(rt))
 	if err != nil {
 		return nil, err
 	}
@@ -710,9 +727,13 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 			}
 		}
 	}
-	var install, keep, removals []*resource.Change
+	// replaced records the packages each change swapped out, for state.
+	replaced := map[resource.Address][]string{}
+	var install, keep, removals, swapBack []*resource.Change
 	for _, c := range cs {
 		switch {
+		case isSwapBack(c):
+			swapBack = append(swapBack, c)
 		case c.Action.IsRemoval():
 			removals = append(removals, c)
 		case c.Action == resource.Forget || c.Desired == nil:
@@ -738,9 +759,19 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 			fail(removals, err)
 		}
 	}
-	if len(install) > 0 {
-		m.install(ctx, rt, b, install, errs)
+	for _, c := range swapBack {
+		err := b.Hold(ctx, heldNames([]*resource.Change{c}), false)
+		if t, ok := b.(Transactor); err == nil && ok {
+			err = t.Swap(ctx, pkgName(c), Req{Name: restoreOf(c)}, TxOpts{AllowErasing: true})
+		}
+		if err != nil {
+			fail([]*resource.Change{c}, err)
+		}
 	}
+	if len(install) > 0 {
+		m.install(ctx, rt, b, install, errs, replaced)
+	}
+	m.removeReplaced(ctx, rt, b, keep, errs, replaced)
 	desired := append(append([]*resource.Change(nil), install...), keep...)
 	var adopted []string
 	for _, c := range desired {
@@ -761,7 +792,7 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 		final[c.Addr], _ = livePkg(c)
 	}
 	if len(desired) > 0 && !rt.Opts.DryRun {
-		if err := reobserve(ctx, b, desired, final, errs); err != nil {
+		if err := reobserve(ctx, b, desired, final, errs, exactNames(rt)); err != nil {
 			fail(desired, err)
 		}
 	}
@@ -797,14 +828,54 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 		case c.Desired == nil:
 			out = append(out, resource.Result{Addr: c.Addr})
 		default:
-			out = append(out, modules.OK(c, record(c.Desired, final[c.Addr], origin(c))))
+			st := record(c.Desired, final[c.Addr], origin(c))
+			if r := replaced[c.Addr]; len(r) > 0 {
+				st["replaced"] = strings.Join(r, ",")
+			} else if prev := c.State.String("replaced"); prev != "" && len(itemOf(c).Replaces) > 0 {
+				st["replaced"] = prev
+			}
+			out = append(out, modules.OK(c, st))
 		}
 	}
 	return out
 }
 
+// removeReplaced removes the old packages still installed next to an installed target, as one simulated removal each.
+func (m *Mod) removeReplaced(ctx context.Context, rt *modules.Runtime, b Backend, cs []*resource.Change, errs map[resource.Address]error, replaced map[resource.Address][]string) {
+	var todo []*resource.Change
+	for _, c := range cs {
+		if len(itemOf(c).Replaces) > 0 && errs[c.Addr] == nil {
+			todo = append(todo, c)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	inst := m.installed
+	if !rt.Opts.DryRun {
+		var err error
+		if inst, err = b.Installed(ctx); err != nil {
+			for _, c := range todo {
+				errs[c.Addr] = err
+			}
+			return
+		}
+	}
+	for _, c := range todo {
+		olds := installedOlds(itemOf(c), inst)
+		if len(olds) == 0 {
+			continue
+		}
+		if err := b.Remove(ctx, olds, true); err != nil {
+			errs[c.Addr] = err
+			continue
+		}
+		replaced[c.Addr] = olds
+	}
+}
+
 // reobserve reads the packages back after the transaction, so state records what is installed.
-func reobserve(ctx context.Context, b Backend, cs []*resource.Change, final map[resource.Address]Pkg, errs map[resource.Address]error) error {
+func reobserve(ctx context.Context, b Backend, cs []*resource.Change, final map[resource.Address]Pkg, errs map[resource.Address]error, exact map[string]bool) error {
 	inst, err := b.Installed(ctx)
 	if err != nil {
 		return err
@@ -813,7 +884,7 @@ func reobserve(ctx context.Context, b Backend, cs []*resource.Change, final map[
 	for _, c := range cs {
 		names = append(names, c.Addr.ID)
 	}
-	found, err := lookup(ctx, b, inst, names)
+	found, err := lookup(ctx, b, inst, names, exact)
 	if err != nil {
 		return err
 	}
@@ -850,9 +921,10 @@ func heldNames(cs []*resource.Change) []string {
 	return names
 }
 
-// install runs one transaction for the batch; when it fails, each package is retried alone so one
-// unavailable package fails by itself.
-func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []*resource.Change, errs map[resource.Address]error) {
+// install runs one transaction per set of transaction options; when one fails, each package is retried alone
+// so one unavailable package fails by itself. Items with replaces run alone: a swap, or an install that may
+// erase what they replace.
+func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []*resource.Change, errs map[resource.Address]error, replaced map[resource.Address][]string) {
 	if err := b.Refresh(ctx, rt.Shared(sharedReposChanged) == true); err != nil {
 		for _, c := range cs {
 			errs[c.Addr] = err
@@ -861,7 +933,7 @@ func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []
 	}
 	rt.SetShared(sharedReposChanged, false)
 	var ready []*resource.Change
-	var reqs []Req
+	reqs := map[resource.Address]Req{}
 	for _, c := range cs {
 		r, cleanup, err := m.request(ctx, rt, b, c)
 		defer cleanup()
@@ -870,9 +942,9 @@ func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []
 			continue
 		}
 		ready = append(ready, c)
-		reqs = append(reqs, r)
+		reqs[c.Addr] = r
 	}
-	if len(reqs) == 0 {
+	if len(ready) == 0 {
 		return
 	}
 	if err := b.Hold(ctx, heldNames(ready), false); err != nil {
@@ -881,13 +953,42 @@ func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []
 		}
 		return
 	}
-	if err := b.Install(ctx, reqs); err != nil {
-		if len(reqs) == 1 {
-			errs[ready[0].Addr] = err
-		} else {
-			for i, r := range reqs {
-				if err := b.Install(ctx, []Req{r}); err != nil {
-					errs[ready[i].Addr] = err
+	t, transactor := b.(Transactor)
+	batches := map[string][]*resource.Change{}
+	var keys []string
+	for _, c := range ready {
+		item := itemOf(c)
+		if len(item.Replaces) > 0 && transactor {
+			m.replace(ctx, rt, b, t, c, reqs[c.Addr], errs, replaced)
+			continue
+		}
+		k := txOpts(item).key()
+		if _, ok := batches[k]; !ok {
+			keys = append(keys, k)
+		}
+		batches[k] = append(batches[k], c)
+	}
+	for _, k := range keys {
+		batch := batches[k]
+		opts := txOpts(itemOf(batch[0]))
+		run := func(rs []Req) error {
+			if transactor {
+				return t.InstallWith(ctx, rs, opts)
+			}
+			return b.Install(ctx, rs)
+		}
+		rs := make([]Req, 0, len(batch))
+		for _, c := range batch {
+			rs = append(rs, reqs[c.Addr])
+		}
+		if err := run(rs); err != nil {
+			if len(rs) == 1 {
+				errs[batch[0].Addr] = err
+				continue
+			}
+			for i, r := range rs {
+				if err := run([]Req{r}); err != nil {
+					errs[batch[i].Addr] = err
 				}
 			}
 		}
@@ -900,6 +1001,45 @@ func (m *Mod) install(ctx context.Context, rt *modules.Runtime, b Backend, cs []
 	}
 	// Best effort: a package whose install failed keeps the hold it had; its install error is what gets reported.
 	_ = b.Hold(ctx, rehold, true)
+}
+
+// replace installs an item with replaces in its own transaction: dnf swap when an old package is installed,
+// else an install allowed to erase what the item replaces. Old packages left after the swap are removed.
+func (m *Mod) replace(ctx context.Context, rt *modules.Runtime, b Backend, t Transactor, c *resource.Change, r Req, errs map[resource.Address]error, replaced map[resource.Address][]string) {
+	item := itemOf(c)
+	opts := txOpts(item)
+	inst := m.installed
+	if !rt.Opts.DryRun {
+		var err error
+		if inst, err = b.Installed(ctx); err != nil {
+			errs[c.Addr] = err
+			return
+		}
+	}
+	olds := installedOlds(item, inst)
+	if len(olds) == 0 {
+		if err := t.InstallWith(ctx, []Req{r}, opts); err != nil {
+			errs[c.Addr] = err
+		}
+		return
+	}
+	if err := t.Swap(ctx, olds[0], r, opts); err != nil {
+		errs[c.Addr] = err
+		return
+	}
+	replaced[c.Addr] = olds
+	if len(olds) == 1 || rt.Opts.DryRun {
+		return
+	}
+	inst, err := b.Installed(ctx)
+	if err == nil {
+		if rest := installedOlds(item, inst); len(rest) > 0 {
+			err = b.Remove(ctx, rest, true)
+		}
+	}
+	if err != nil {
+		errs[c.Addr] = err
+	}
 }
 
 // request builds the install request: a downloaded or direct package URL, or the newest version matching the pin.
@@ -1021,7 +1161,7 @@ func (m *Mod) Upgrade(ctx context.Context, rt *modules.Runtime, names []string) 
 	if err != nil {
 		return err
 	}
-	found, err := lookup(ctx, b, inst, append(slices.Clone(pins), names...))
+	found, err := lookup(ctx, b, inst, append(slices.Clone(pins), names...), exactNames(rt))
 	if err != nil {
 		return err
 	}
@@ -1092,6 +1232,9 @@ func reposPending(rt *modules.Runtime, item spec.PkgItem) bool {
 	}
 	for name := range r.Dnf {
 		addrs = append(addrs, resource.Addr("repos.dnf", name))
+	}
+	for name := range r.Release {
+		addrs = append(addrs, resource.Addr("repos.release", name))
 	}
 	for _, x := range r.Copr {
 		addrs = append(addrs, resource.Addr("repos.copr", x))

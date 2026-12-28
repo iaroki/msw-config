@@ -37,6 +37,51 @@ type Grouper interface {
 	Groups(ctx context.Context, environments bool) (map[string]bool, error)
 }
 
+// TxOpts are options of one dnf transaction; items with different options never share a transaction.
+type TxOpts struct {
+	AllowErasing bool
+	// WeakDeps overrides install_weak_deps; nil keeps the system setting.
+	WeakDeps *bool
+	Exclude  []string
+}
+
+// Args are the dnf arguments for the options.
+func (o TxOpts) Args() []string {
+	var a []string
+	if o.AllowErasing {
+		a = append(a, "--allowerasing")
+	}
+	if o.WeakDeps != nil {
+		v := "False"
+		if *o.WeakDeps {
+			v = "True"
+		}
+		a = append(a, "--setopt=install_weak_deps="+v)
+	}
+	for _, x := range o.Exclude {
+		a = append(a, "--exclude="+x)
+	}
+	return a
+}
+
+func (o TxOpts) key() string { return strings.Join(o.Args(), " ") }
+
+// Sim is a simulated transaction: what it would remove, and the arguments nothing in the enabled repos matches.
+type Sim struct {
+	Removed   []Pkg
+	Installed []string
+	Missing   []string
+}
+
+// Transactor runs and simulates transactions with options (dnf).
+type Transactor interface {
+	InstallWith(ctx context.Context, reqs []Req, o TxOpts) error
+	// Swap removes old and installs r in one transaction.
+	Swap(ctx context.Context, old string, r Req, o TxOpts) error
+	SimulateInstall(ctx context.Context, names []string, o TxOpts) (Sim, error)
+	SimulateSwap(ctx context.Context, old, name string, o TxOpts) (Sim, error)
+}
+
 // ProtectedError is a removal the package manager refuses because it would take protected packages with it.
 type ProtectedError struct {
 	Names []string

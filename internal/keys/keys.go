@@ -23,9 +23,11 @@ const MaxSize = 1 << 20
 type Fetcher struct {
 	Client    *http.Client
 	AllowHTTP bool
+	// Limit is the largest body accepted; zero means MaxSize.
+	Limit int64
 }
 
-// Fetch downloads a key file, refusing non-HTTPS URLs and redirects, non-2xx responses and bodies over MaxSize.
+// Fetch downloads a key file, refusing non-HTTPS URLs and redirects, non-2xx responses and bodies over the limit.
 func (f Fetcher) Fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -64,12 +66,16 @@ func (f Fetcher) Fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("fetch key %s: %s", shown, resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxSize+1))
+	limit := f.Limit
+	if limit <= 0 {
+		limit = MaxSize
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("fetch key %s: %w", shown, err)
 	}
-	if len(data) > MaxSize {
-		return nil, fmt.Errorf("fetch key %s: larger than %d bytes", shown, MaxSize)
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("fetch key %s: larger than %d bytes", shown, limit)
 	}
 	return data, nil
 }
@@ -148,9 +154,9 @@ func Fingerprints(el openpgp.EntityList) []string {
 
 // Verify checks that a primary key in el has the full v4 (40 hex) or v6 (64 hex) fingerprint want.
 func Verify(el openpgp.EntityList, want string) error {
-	w := strings.ToUpper(strings.Join(strings.Fields(want), ""))
-	if _, err := hex.DecodeString(w); err != nil || (len(w) != 40 && len(w) != 64) {
-		return fmt.Errorf("fingerprint %q must be 40 or 64 hex digits", want)
+	w, err := normFingerprint(want)
+	if err != nil {
+		return err
 	}
 	got := Fingerprints(el)
 	for _, fp := range got {
@@ -159,6 +165,32 @@ func Verify(el openpgp.EntityList, want string) error {
 		}
 	}
 	return fmt.Errorf("fingerprint %s not found; key has %s", w, strings.Join(got, ", "))
+}
+
+func normFingerprint(want string) (string, error) {
+	w := strings.ToUpper(strings.Join(strings.Fields(want), ""))
+	if _, err := hex.DecodeString(w); err != nil || (len(w) != 40 && len(w) != 64) {
+		return "", fmt.Errorf("fingerprint %q must be 40 or 64 hex digits", want)
+	}
+	return w, nil
+}
+
+// Select returns the entities whose primary key has the fingerprint want.
+func Select(el openpgp.EntityList, want string) (openpgp.EntityList, error) {
+	w, err := normFingerprint(want)
+	if err != nil {
+		return nil, err
+	}
+	var out openpgp.EntityList
+	for i, fp := range Fingerprints(el) {
+		if fp == w {
+			out = append(out, el[i])
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no key with fingerprint %s; found %s", w, strings.Join(Fingerprints(el), ", "))
+	}
+	return out, nil
 }
 
 // Dearmor returns el as a binary keyring, the format apt expects for Signed-By *.gpg files.

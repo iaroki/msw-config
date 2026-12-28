@@ -66,7 +66,10 @@ func (f *Flatpak) Wire(fk *runner.Fake) *runner.Fake {
 		})
 	}
 	on("list", func(string, map[string]string, []string) (string, error) { return f.list(), nil })
-	on("remotes", func(string, map[string]string, []string) (string, error) { return f.remotes(), nil })
+	on("remotes", func(_ string, flags map[string]string, _ []string) (string, error) {
+		_, d := flags["--show-disabled"]
+		return f.remotes(d), nil
+	})
 	on("remote-add", f.remoteAdd)
 	on("remote-modify", f.remoteModify)
 	on("install", f.install)
@@ -110,12 +113,16 @@ func (f *Flatpak) list() string {
 	return b.String()
 }
 
-func (f *Flatpak) remotes() string {
+// remotes lists like flatpak, which leaves out disabled remotes unless asked.
+func (f *Flatpak) remotes(showDisabled bool) string {
 	var b strings.Builder
 	for _, scope := range []string{"system", "user"} {
 		for _, n := range sortedKeys(f.Remotes[scope]) {
 			opts := scope
 			if f.Disabled[scope+"/"+n] {
+				if !showDisabled {
+					continue
+				}
 				opts += ",disabled"
 			}
 			fmt.Fprintf(&b, "%s\t%s\n", n, opts)

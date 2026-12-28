@@ -713,3 +713,80 @@ func TestPackageNamesAreNotOptions(t *testing.T) {
 		t.Fatalf("issues: %v", is)
 	}
 }
+
+func TestValidateDnfTransactionOptions(t *testing.T) {
+	fedora := facts.Facts{OS: "linux", Distro: "fedora", Version: "45", Arch: "x86_64", User: "tester", Home: "/home/tester", SystemPM: "dnf5"}
+	release := "repos:\n  release:\n    rpmfusion-free:\n      package: \"rpmfusion-free-release\"\n      url: \"https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm\"\n      key_fingerprint: \"E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E\"\n"
+	cases := []struct {
+		name string
+		f    facts.Facts
+		body string
+		want string
+	}{
+		{"target yaml", fedora, release + "packages:\n  system:\n    install:\n      - name: \"ffmpeg\"\n        replaces: [\"ffmpeg-free\", \"lib*-free\"]\n        requires: [\"repos.release:rpmfusion-free\"]\n      - name: \"@multimedia\"\n        weak_deps: false\n        exclude_packages: [\"PackageKit-gstreamer-plugin\"]\n", ""},
+		{"installed and replaced", fedora, "packages:\n  system:\n    install:\n      - name: \"ffmpeg\"\n        replaces: [\"lib*-free\"]\n      - \"libavcodec-free\"\n", "libavcodec-free is in install and also replaced by ffmpeg"},
+		{"circular", fedora, "packages:\n  system:\n    install:\n      - name: \"a\"\n        replaces: [\"b\"]\n      - name: \"b\"\n        replaces: [\"a\"]\n", "circular replacement: a and b replace each other"},
+		{"group", fedora, "packages:\n  system:\n    install:\n      - name: \"@multimedia\"\n        replaces: [\"x\"]\n", "replaces is not supported on a group"},
+		{"self", fedora, "packages:\n  system:\n    install:\n      - name: \"ffmpeg\"\n        replaces: [\"ff*\"]\n", `replaces entry "ff*" matches the package itself`},
+		{"apt", debianFacts, "packages:\n  system:\n    install:\n      - name: \"ffmpeg\"\n        replaces: [\"ffmpeg-free\"]\n", "ffmpeg: replaces is dnf-only; skip the item on apt with when:"},
+		{"apt skipped by when", debianFacts, "packages:\n  system:\n    install:\n      - name: \"ffmpeg\"\n        replaces: [\"ffmpeg-free\"]\n        when: { distro: \"fedora\" }\n", ""},
+		{"brew", fedora, "packages:\n  brew:\n    install:\n      - name: \"x\"\n        weak_deps: false\n", "packages.brew: x: weak_deps is only supported in packages.system on dnf"},
+		{"release on apt is skipped", debianFacts, release, ""},
+		{"release without fingerprint", fedora, "repos:\n  release:\n    x:\n      package: \"x-release\"\n      url: \"https://e/x.rpm\"\n", "repos.release.x: key_fingerprint is required"},
+		{"release bad fingerprint", fedora, "repos:\n  release:\n    x:\n      package: \"x-release\"\n      url: \"https://e/x.rpm\"\n      key_fingerprint: \"D651FF2E\"\n", "key_fingerprint must be 40 or 64 hex digits"},
+		{"release http", fedora, "repos:\n  release:\n    x:\n      package: \"x-release\"\n      url: \"http://e/x.rpm\"\n      key_fingerprint: \"E9A491A3DE247814E7E067EAE06F8ECDD651FF2E\"\n", "repos.release.x: url must use https"},
+		{"release package also installed", fedora, release + "packages:\n  system:\n    install:\n      - \"rpmfusion-free-release\"\n", "rpmfusion-free-release is managed by repos.release.rpmfusion-free"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"s.yaml": specYAML(c.body)})
+			s, err := load(t, dir, "s.yaml", c.f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := ""
+			for _, i := range Validate(s, c.f) {
+				if i.Level == Error {
+					all += i.String() + "\n"
+				}
+			}
+			if c.want == "" && all != "" || !strings.Contains(all, c.want) {
+				t.Fatalf("want %q, got:\n%s", c.want, all)
+			}
+		})
+	}
+}
+
+func TestReleaseURLInterpolatesFacts(t *testing.T) {
+	fedora := facts.Facts{OS: "linux", Distro: "fedora", Version: "45", Arch: "x86_64", User: "tester", Home: "/home/tester", SystemPM: "dnf5"}
+	dir := writeFiles(t, map[string]string{"s.yaml": specYAML("repos:\n  release:\n    rf:\n      package: \"rpmfusion-free-release\"\n      url: \"https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${facts.version}.noarch.rpm\"\n      key_fingerprint: \"E9A491A3DE247814E7E067EAE06F8ECDD651FF2E\"\n      when: { distro: \"fedora\" }\n")})
+	s, err := load(t, dir, "s.yaml", fedora)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Repos.Release["rf"].URL; got != "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm" {
+		t.Fatalf("url: %s", got)
+	}
+	s, err = load(t, dir, "s.yaml", debianFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Repos.Release) != 0 {
+		t.Fatalf("when not applied: %v", s.Repos.Release)
+	}
+}
+
+func TestExampleFedora(t *testing.T) {
+	dir, _ := filepath.Abs("../../examples/workstation")
+	fedora := facts.Facts{OS: "linux", Distro: "fedora", Version: "45", Arch: "amd64", Desktop: "gnome", Hostname: "fedora", User: "tester", Home: "/home/tester", SystemPM: "dnf5"}
+	s, err := load(t, dir, "fedora.yaml", fedora)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is := Validate(s, fedora); is.HasErrors() {
+		t.Fatal(is.Err())
+	}
+	if got := s.Repos.Release["rpmfusion-free"].URL; !strings.HasSuffix(got, "rpmfusion-free-release-45.noarch.rpm") {
+		t.Fatalf("release url: %s", got)
+	}
+}

@@ -128,7 +128,7 @@ func prepare(t *ytree.Node, f *File, fx facts.Facts, sources map[string]Loc) err
 			}
 		}
 	}
-	for _, sec := range [][]string{{"services"}, {"repos", "apt"}, {"repos", "dnf"}} {
+	for _, sec := range [][]string{{"services"}, {"repos", "apt"}, {"repos", "dnf"}, {"repos", "release"}} {
 		if m := t.Lookup(sec...); m.IsMap() {
 			if err := filterMap(m, fx); err != nil {
 				return err
