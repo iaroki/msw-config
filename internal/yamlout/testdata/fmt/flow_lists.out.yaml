@@ -12,7 +12,7 @@ mixed:
   - 1
   - "two"
   - true
-  - { name: "x" }
+  - name: "x"
 users:
   - name: "msytnyk"
     groups:

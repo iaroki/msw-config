@@ -44,6 +44,7 @@ type Spec struct {
 	Tree   *ytree.Node `json:"-"`
 	Loaded []*File     `json:"-"`
 	Root   *File       `json:"-"`
+	Cond   Cond        `json:"-"`
 	// Sources maps a files source key to its location.
 	Sources  map[string]Loc `json:"-"`
 	Warnings []string       `json:"-"`

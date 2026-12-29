@@ -13,7 +13,7 @@ import (
 )
 
 // Encode renders v as GVariant text for dconf write; typ is a GSettings type signature, or "" to infer one.
-// With a type, raw { gvariant: "..." } parts must hold values of that type.
+// With a type, raw gvariant: "..." parts must hold values of that type.
 func Encode(v *ytree.Node, typ string) (string, error) {
 	if typ == "" {
 		return encode(v, "*")

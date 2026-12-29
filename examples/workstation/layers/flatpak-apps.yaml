@@ -3,7 +3,8 @@
 kind: "layer"
 version: 1
 description: "Desktop apps from Flathub"
-when: { os: "linux" }
+when:
+  os: "linux"
 
 packages:
   flatpak:

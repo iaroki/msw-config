@@ -33,6 +33,7 @@ var whenSchema = &jsonschema.Schema{
 		"os", condition(), "distro", condition(), "desktop", condition(), "hostname", condition(),
 		"arch", condition(), "codename", condition(), "version", condition(), "user", condition(),
 		"wsl", &jsonschema.Schema{Type: "boolean"},
+		"spec", &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), strList()}, Description: "Spec being applied: its file name, the file name without .yaml, or its name"},
 	),
 	AdditionalProperties: jsonschema.FalseSchema,
 }
@@ -42,7 +43,7 @@ func condition() *jsonschema.Schema {
 }
 
 func perDistro() *jsonschema.Schema {
-	return &jsonschema.Schema{Type: "object", Description: "Per-distro name, e.g. { debian: \"7zip\", fedora: \"p7zip-plugins\" }", AdditionalProperties: str(), MinProperties: ptr(uint64(1))}
+	return &jsonschema.Schema{Type: "object", Description: "Per-distro name: a map of distro to name, such as debian: \"7zip\" and fedora: \"p7zip-plugins\"", AdditionalProperties: str(), MinProperties: ptr(uint64(1))}
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -110,8 +111,15 @@ func Generate() ([]byte, error) {
 	}}})
 	p.Set("settings", &jsonschema.Schema{Type: "object", Description: "msw settings (removal, packages, brew, apply, state, secrets, skip)"})
 	p.Set("dconf", &jsonschema.Schema{Type: "object", AdditionalProperties: &jsonschema.Schema{Type: "object", AdditionalProperties: &jsonschema.Schema{
-		Description: "GVariant value: a YAML scalar, list (array or tuple) or map (dictionary), or { gvariant: \"...\" } for raw text; the GSettings schema type decides the encoding",
+		Description: "GVariant value: a YAML scalar, list (array or tuple) or map (dictionary), or a map with only gvariant: \"...\" for raw text; the GSettings schema type decides the encoding",
 	}}})
+	block := &jsonschema.Schema{Type: "object", Description: "Sections that apply only when the block's when holds", Properties: props("when", whenSchema), Required: []string{"when"}, AdditionalProperties: jsonschema.FalseSchema}
+	for _, k := range spec.BlockKeys {
+		if v, ok := p.Get(k); ok {
+			block.Properties.Set(k, v)
+		}
+	}
+	p.Set("blocks", &jsonschema.Schema{Type: "array", Items: block})
 	s.Required = []string{"kind", "version"}
 	return json.MarshalIndent(s, "", "  ")
 }

@@ -3,7 +3,8 @@
 kind: "layer"
 version: 1
 description: "RPM Fusion repos, full ffmpeg, GStreamer codecs and Intel VA-API drivers"
-when: { distro: "fedora" }
+when:
+  distro: "fedora"
 
 repos:
   enable:

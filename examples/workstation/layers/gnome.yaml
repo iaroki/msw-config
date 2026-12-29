@@ -3,7 +3,8 @@
 kind: "layer"
 version: 1
 description: "GNOME settings"
-when: { desktop: "gnome" }
+when:
+  desktop: "gnome"
 
 requires:
   "dconf:/org/gnome/shell/extensions/just-perfection/*":
@@ -17,7 +18,8 @@ dconf:
     enable-hot-corners: false
     locate-pointer: false
   /org/gnome/desktop/input-sources:
-    sources: { gvariant: "[('xkb', 'us'), ('xkb', 'ru'), ('xkb', 'ua+winkeys')]" }
+    sources:
+      gvariant: "[('xkb', 'us'), ('xkb', 'ru'), ('xkb', 'ua+winkeys')]"
     per-window: true
     show-all-sources: true
   /org/gnome/desktop/datetime:

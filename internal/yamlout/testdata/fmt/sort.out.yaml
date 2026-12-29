@@ -12,7 +12,8 @@ packages:
       # editor
       - "neovim"  # nvim
       - name: "pass"
-        when: { os: "darwin" }
+        when:
+          os: "darwin"
       - "ripgrep"
       - name: "terraform-ls"
         hold: true
@@ -21,7 +22,8 @@ packages:
       - "zsh"
   system:
     install:
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
       - "git"
       - "zsh"
     exclude:

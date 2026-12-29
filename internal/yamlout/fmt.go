@@ -89,7 +89,6 @@ const (
 type fnode struct {
 	kind       fkind
 	flow       bool
-	inline     bool
 	indentless bool
 	props      []string
 	coreTag    bool
@@ -492,22 +491,7 @@ func (p *fparser) firstOnLine(off int) bool {
 
 func (p *fparser) attach(d *fdoc) {
 	occ := p.occupied()
-	for _, n := range p.colls {
-		n.inline = n.kind == fmap && n.flow && n != d.root.val && len(n.entries) > 0
-	}
 	cs := p.comments()
-	for _, c := range cs {
-		for _, n := range p.colls {
-			if n.inline && c.off > p.toks[n.start].Start.Offset && c.off < p.toks[n.end].End.Offset {
-				n.inline = false
-			}
-		}
-	}
-	for _, n := range p.colls {
-		if n.inline && !p.inlineable(n) {
-			n.inline = false
-		}
-	}
 	for _, n := range p.colls {
 		for _, e := range n.entries {
 			if e.first >= 0 && p.firstOnLine(p.toks[e.first].Start.Offset) {
@@ -573,7 +557,7 @@ func (p *fparser) attach(d *fdoc) {
 func (p *fparser) footOwner(c fcomment) *fnode {
 	var chain []*fnode
 	for _, n := range p.colls {
-		if n.inline || len(n.entries) == 0 || c.prev < n.start || c.prev > n.end {
+		if len(n.entries) == 0 || c.prev < n.start || c.prev > n.end {
 			continue
 		}
 		if c.next > n.end || n.flow && c.next == n.end {
@@ -590,27 +574,6 @@ func (p *fparser) footOwner(c fcomment) *fnode {
 		}
 	}
 	return nil
-}
-
-func (p *fparser) inlineable(n *fnode) bool {
-	for _, e := range n.entries {
-		v := e.val
-		switch {
-		case v == nil, v.kind == fnull, v.kind == falias:
-		case v.kind == fscalar:
-			if v.tok.Style == '|' || v.tok.Style == '>' {
-				return false
-			}
-		case v.kind == fmap && v.flow && len(v.entries) == 0, v.kind == fseq && len(v.entries) == 0:
-		case v.kind == fmap && v.flow:
-			if !v.inline || !p.inlineable(v) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 var core12 = regexp.MustCompile(`^(?:~|null|Null|NULL|true|True|TRUE|false|False|FALSE|[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+|[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$`)
@@ -635,6 +598,12 @@ func fsortPackages(root *fnode) {
 		return
 	}
 	for _, top := range root.entries {
+		if fkeyName(top) == "blocks" && top.val != nil && top.val.kind == fseq {
+			for _, b := range top.val.entries {
+				fsortPackages(b.val)
+			}
+			continue
+		}
 		if fkeyName(top) != "packages" || top.val == nil || top.val.kind != fmap {
 			continue
 		}
@@ -794,21 +763,6 @@ func (p *fprinter) withProps(n *fnode, s string) string {
 	return s
 }
 
-func (p *fprinter) inlineMap(n *fnode) string {
-	parts := make([]string, 0, len(n.entries))
-	for _, e := range n.entries {
-		s := p.key(e.key)
-		if e.val != nil {
-			s += ":"
-			if v := p.flowValue(e.val); v != "" {
-				s += " " + v
-			}
-		}
-		parts = append(parts, s)
-	}
-	return "{ " + strings.Join(parts, ", ") + " }"
-}
-
 func (p *fprinter) flowValue(v *fnode) string {
 	switch {
 	case v.kind == fnull:
@@ -817,8 +771,6 @@ func (p *fprinter) flowValue(v *fnode) string {
 		return p.withProps(v, "{}")
 	case v.kind == fseq && len(v.entries) == 0:
 		return p.withProps(v, "[]")
-	case v.kind == fmap:
-		return p.withProps(v, p.inlineMap(v))
 	}
 	return p.withProps(v, p.scalar(v))
 }
@@ -833,7 +785,7 @@ func (p *fprinter) after(e *fentry, v *fnode, col, child int) {
 		p.w("\n")
 	case p.literal(v):
 		p.block(e, v, col+2)
-	case v.kind == fscalar || v.kind == falias || v.inline || len(v.entries) == 0:
+	case v.kind == fscalar || v.kind == falias || len(v.entries) == 0:
 		p.w(" " + p.flowValue(v))
 		c := e.comment
 		if v.kind == fscalar && (v.tok.Style == '|' || v.tok.Style == '>') {
@@ -887,7 +839,7 @@ func (p *fprinter) entry(n *fnode, e *fentry, indent int) {
 	}
 	p.w("-")
 	v := e.val
-	if v == nil || len(v.props) > 0 || e.comment != "" || v.inline || v.kind != fmap && v.kind != fseq ||
+	if v == nil || len(v.props) > 0 || e.comment != "" || v.kind != fmap && v.kind != fseq ||
 		len(v.entries) == 0 || len(v.entries[0].head) > 0 {
 		p.after(e, v, indent, indent+2)
 		return

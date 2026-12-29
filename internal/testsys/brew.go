@@ -37,6 +37,10 @@ type Brew struct {
 	Formulae map[string]*BrewFormula
 	Casks    map[string]*BrewCask
 	Taps     map[string]bool
+	// TrustGate makes brew refuse to load third-party taps that are not trusted; without it brew has no trust command.
+	TrustGate    bool
+	TrustedTaps  map[string]bool
+	TrustedItems map[string]bool
 	// CatalogFormulae and CatalogCasks are installable names with their versions.
 	CatalogFormulae map[string]string
 	CatalogCasks    map[string]string
@@ -52,6 +56,7 @@ func NewBrew(bin string) *Brew {
 	return &Brew{
 		Bin: bin, Present: true, CLT: true,
 		Formulae: map[string]*BrewFormula{}, Casks: map[string]*BrewCask{}, Taps: map[string]bool{},
+		TrustedTaps: map[string]bool{}, TrustedItems: map[string]bool{},
 		CatalogFormulae: map[string]string{}, CatalogCasks: map[string]string{}, CatalogDeps: map[string][]string{},
 	}
 }
@@ -85,6 +90,8 @@ func (b *Brew) Wire(f *runner.Fake) *runner.Fake {
 	on("info", b.info)
 	on("tap", b.tap)
 	on("untap", b.untap)
+	on("trust", func(args []string) (string, error) { return b.trust(args, true) })
+	on("untrust", func(args []string) (string, error) { return b.trust(args, false) })
 	on("install", b.install)
 	on("uninstall", b.uninstall)
 	on("uses", b.uses)
@@ -251,6 +258,9 @@ func (b *Brew) info(args []string) (string, error) {
 	}
 	for _, n := range names {
 		if full, ok := b.formulaName(n); ok {
+			if err := b.loadable(full); err != nil {
+				return "", err
+			}
 			out.Formulae = append(out.Formulae, b.formulaJSON(full))
 			continue
 		}
@@ -301,6 +311,39 @@ func (b *Brew) untap(args []string) (string, error) {
 	return "", nil
 }
 
+// trust handles "brew trust|untrust [--tap] names" and "brew trust --json=v1".
+func (b *Brew) trust(args []string, on bool) (string, error) {
+	if !b.TrustGate {
+		return "", fmt.Errorf("Error: Unknown command: brew trust")
+	}
+	flags, names := flagsAndNames(args)
+	if flags["--json=v1"] {
+		data, err := json.Marshal(map[string][]string{"taps": sortedKeys(b.TrustedTaps), "formulae": sortedKeys(b.TrustedItems), "casks": {}, "commands": {}})
+		return string(data), err
+	}
+	for _, n := range names {
+		set := b.TrustedItems
+		if flags["--tap"] {
+			set, n = b.TrustedTaps, strings.ToLower(n)
+		}
+		if on {
+			set[n] = true
+		} else {
+			delete(set, n)
+		}
+	}
+	return "", nil
+}
+
+// loadable fails for a formula of an untrusted third-party tap, as brew does with trust.
+func (b *Brew) loadable(full string) error {
+	t := tapOfName(full)
+	if !b.TrustGate || t == "homebrew/core" || b.TrustedTaps[t] || b.TrustedItems[full] {
+		return nil
+	}
+	return fmt.Errorf("Error: Refusing to load formula %s from untrusted tap %s.", full, t)
+}
+
 // install resolves every name before installing any, as brew does.
 func (b *Brew) install(args []string) (string, error) {
 	flags, names := flagsAndNames(args)
@@ -312,6 +355,9 @@ func (b *Brew) install(args []string) (string, error) {
 		}
 		if !ok {
 			return "", fmt.Errorf("Error: No available formula or cask with the name %q.", n)
+		}
+		if err := b.loadable(full); err != nil {
+			return "", err
 		}
 		fulls = append(fulls, full)
 	}

@@ -837,3 +837,134 @@ func TestFileSourceEnv(t *testing.T) {
 		t.Errorf("other ${...} is literal: %q", got)
 	}
 }
+
+func TestBlocksAndSpecCondition(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"mbpmacos.yaml": specYAML(`name: "laptop"
+include:
+  - "layers/base.yaml"
+  - path: "layers/work.yaml"
+    when: { spec: "!mbp*" }
+packages:
+  brew:
+    install:
+      - "git"
+`),
+		"layers/work.yaml": layerYAML(`packages:
+  brew:
+    install:
+      - "slack"
+`),
+		"layers/base.yaml": layerYAML(`packages:
+  brew:
+    install:
+      - "jq"
+      - name: "only-laptop"
+        when: { spec: "laptop" }
+      - name: "only-other"
+        when: { spec: "other.yaml" }
+files:
+  user:
+    zshrc: "~/.zshrc"
+blocks:
+  - when: { spec: "mbpmacos.yaml", os: "linux" }
+    packages:
+      brew:
+        install:
+          - "pass"
+          - name: "jq"
+            hold: true
+          - { debian: "deb-only", fedora: "fed-only" }
+    files:
+      user:
+        zshrc-mac: "~/.zshrc"
+    vars:
+      editor: "vim"
+  - when: { spec: "mbpmacos" }
+    packages:
+      brew:
+        install:
+          - name: "linux-only"
+            when: { os: "darwin" }
+  - when: { spec: "other.yaml" }
+    packages:
+      brew:
+        install:
+          - "skipped"
+    services:
+      bogus: {}
+`),
+	})
+	s, err := load(t, dir, "mbpmacos.yaml", debianFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range s.Packages.Brew.Install {
+		names = append(names, p.Name)
+		if p.Name == "jq" && !p.Hold {
+			t.Error("block item did not override the file body's item")
+		}
+	}
+	if got := strings.Join(names, ","); got != "jq,only-laptop,pass,deb-only,git" {
+		t.Fatalf("install: %s", got)
+	}
+	if len(s.Files.User) != 1 || s.Files.User["layers/zshrc-mac"].Dest != "~/.zshrc" {
+		t.Fatalf("block file entry must replace the body's entry for its dest: %v", s.Files.User)
+	}
+	if s.Vars["editor"] != "vim" {
+		t.Errorf("block vars: %v", s.Vars)
+	}
+	if len(s.Services) != 0 {
+		t.Errorf("inactive block applied: %v", s.Services)
+	}
+	for _, w := range s.Warnings {
+		if strings.Contains(w, "listed twice") {
+			t.Errorf("block override warned: %s", w)
+		}
+	}
+	if slices := s.Cond.Spec; strings.Join(slices, ",") != "laptop,mbpmacos,mbpmacos.yaml" {
+		t.Errorf("spec names: %v", slices)
+	}
+}
+
+func TestBlockErrors(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"no when":       {"blocks:\n  - packages: {}\n", "expected a map with when"},
+		"bad key":       {"blocks:\n  - when: { os: \"linux\" }\n    include: []\n", `"include" is not allowed in a block`},
+		"not a list":    {"blocks: {}\n", "blocks: expected a list"},
+		"bad condition": {"blocks:\n  - when: { planet: \"mars\" }\n", `unknown condition "planet"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{"spec.yaml": specYAML(tc.body)})
+			if _, err := load(t, dir, "spec.yaml", debianFacts); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	dir := writeFiles(t, map[string]string{"spec.yaml": specYAML("match:\n  spec: \"spec.yaml\"\n")})
+	if _, err := load(t, dir, "spec.yaml", debianFacts); err == nil || !strings.Contains(err.Error(), "spec: not allowed in match") {
+		t.Fatalf("spec in match: %v", err)
+	}
+}
+
+func TestSopsSensitivityInBlocks(t *testing.T) {
+	sops := "sops:\n  mac: \"ENC[x]\"\n  version: \"3.10.2\"\n"
+	enc := "blocks:\n  - when: \"ENC[AES256_GCM,data:eA==,type:str]\"\n    secrets:\n      tok: \"ENC[AES256_GCM,data:eQ==,type:str]\"\n    files:\n      user:\n        f: \"ENC[AES256_GCM,data:eQ==,type:str]\"\n"
+	plain := layerYAML("blocks:\n  - when: { os: \"linux\" }\n    secrets:\n      tok: \"t\"\n    files:\n      user:\n        f:\n          dest: \"~/.f\"\n          content: \"c\"\n")
+	enc = strings.Replace(enc, "        f: \"ENC[AES256_GCM,data:eQ==,type:str]\"\n", "        f:\n          dest: \"ENC[AES256_GCM,data:eQ==,type:str]\"\n          content: \"ENC[AES256_GCM,data:eQ==,type:str]\"\n", 1)
+	dir := writeFiles(t, map[string]string{
+		"s.yaml":           specYAML("include:\n  - \"secret.sops.yaml\"\n"),
+		"secret.sops.yaml": layerYAML(enc + sops),
+	})
+	s, err := Load(context.Background(), filepath.Join(dir, "s.yaml"), Options{Facts: debianFacts, Decryptor: fakeDecryptor{plain: plain}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.PlaintextSecrets) != 0 {
+		t.Errorf("block secret counted as plaintext: %v", s.PlaintextSecrets)
+	}
+	if e := s.Files.User["f"]; !e.Sensitive || e.Dest != "~/.f" {
+		t.Errorf("block file content must stay sensitive: %+v", e)
+	}
+}

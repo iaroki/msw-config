@@ -327,6 +327,68 @@ func TestTapStillUsedIsForgotten(t *testing.T) {
 	}
 }
 
+func TestUntrustedTapIsTrustedBeforeInstall(t *testing.T) {
+	h := newHarness(t, macos)
+	h.brew.TrustGate = true
+	h.brew.Taps["asmvik/formulae"] = true
+	h.brew.CatalogFormulae = map[string]string{"asmvik/formulae/skhd": "0.3.9", "asmvik/formulae/yabai": "7.1.0", "owner/extra/tool": "1.0"}
+	h.spec("packages:\n  brew:\n    taps:\n      - \"owner/extra\"\n    install:\n      - \"asmvik/formulae/skhd\"\n      - \"asmvik/formulae/yabai\"\n      - \"owner/extra/tool\"\n")
+	_, p := h.plan()
+	want := "create packages.brew:asmvik/formulae/skhd; create packages.brew:asmvik/formulae/yabai; create packages.brew:owner/extra/tool; update packages.brew.tap:asmvik/formulae; create packages.brew.tap:owner/extra"
+	if got := summary(p); got != want {
+		t.Fatalf("plan: %s", got)
+	}
+	if c := p.ByAddr[tap("asmvik/formulae")]; c.Label != "adopt+trust" {
+		t.Fatalf("tap label: %q", c.Label)
+	}
+	if c := p.ByAddr[tap("owner/extra")]; c.Label != "tap+trust" {
+		t.Fatalf("tap label: %q", c.Label)
+	}
+	h.apply()
+	m := h.fake.Mutations()
+	for _, tp := range []string{"asmvik/formulae", "owner/extra"} {
+		if i, j := index(m, macBrew+" trust --tap "+tp), slices.IndexFunc(m, func(c string) bool { return strings.HasPrefix(c, macBrew+" install") }); i < 0 || j < 0 || i > j {
+			t.Fatalf("%s must be trusted before the install: %v", tp, m)
+		}
+	}
+	if !h.brew.HasFormula("asmvik/formulae/yabai") || !h.brew.HasFormula("owner/extra/tool") {
+		t.Fatal("formulae of trusted taps not installed")
+	}
+	if st := h.state(tap("asmvik/formulae")); st.String("origin") != "implicit" {
+		t.Fatalf("tap state: %v", st)
+	}
+	if _, p2 := h.plan(); p2.HasChanges() {
+		t.Fatalf("idempotence: %s", summary(p2))
+	}
+
+	h.fake.Reset()
+	h.spec("packages:\n  brew:\n    install: []\n")
+	h.apply()
+	m = h.fake.Mutations()
+	if i, j := index(m, macBrew+" untap owner/extra"), index(m, macBrew+" untrust --tap owner/extra"); i < 0 || j < 0 || i > j {
+		t.Fatalf("removal mutations: %v", m)
+	}
+	if h.brew.TrustedTaps["owner/extra"] {
+		t.Fatal("trust left behind for an untapped tap")
+	}
+}
+
+func TestTrustedFormulaKeepsTapUntrusted(t *testing.T) {
+	h := newHarness(t, macos)
+	h.brew.TrustGate = true
+	h.brew.Taps["d12frosted/emacs-plus"] = true
+	h.brew.TrustedItems["d12frosted/emacs-plus/emacs-plus@30"] = true
+	h.brew.CatalogFormulae = map[string]string{"d12frosted/emacs-plus/emacs-plus@30": "30.1"}
+	h.spec("packages:\n  brew:\n    install:\n      - \"d12frosted/emacs-plus/emacs-plus@30\"\n")
+	h.apply()
+	if slices.ContainsFunc(h.fake.Mutations(), func(c string) bool { return strings.Contains(c, " trust ") }) {
+		t.Fatalf("a formula trusted by name must not widen trust to its tap: %v", h.fake.Mutations())
+	}
+	if !h.brew.HasFormula("d12frosted/emacs-plus/emacs-plus@30") {
+		t.Fatal("formula not installed")
+	}
+}
+
 func TestPinAndUnpin(t *testing.T) {
 	h := newHarness(t, macos)
 	h.brew.CatalogFormulae = map[string]string{"terraform-ls": "0.36.0", "go": "1.27.1"}

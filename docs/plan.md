@@ -115,7 +115,7 @@ Every YAML file in this plan follows your rules. So does every file msw writes: 
 | `document-start: enable` | Every file has `---` (the schema modeline comment may come before it) |
 | `quoted-strings: double` (required by default) | Every string value is double-quoted: `- "git"`, `hostname: "debian"`. Keys stay plain unless they need quoting. Ints and bools are unquoted. |
 | `brackets: forbid: non-empty` | Lists are always block style. `[]` is allowed only when empty. So no `groups: [sudo, kvm]`. |
-| `braces` (allowed) | Small flow maps are fine: `when: { os: "darwin" }`, `- { debian: "7zip", fedora: "p7zip-plugins" }`. They cannot hold a non-empty list. |
+| `braces: forbid: non-empty` | Maps are always block style. `{}` is allowed only when empty. So no `when: { os: "darwin" }`; `msw fmt` expands such maps. |
 | `truthy: true/false` | Only `true` and `false` are booleans. `yes`, `on` and the like are a validation error for bool fields. |
 | `octal-values` | File modes are strings: `mode: "0644"` |
 | `indentation` | 2 spaces. Sequences are indented under their key. |
@@ -153,7 +153,8 @@ include:
   - "layers/brew-cli.yaml"
   - "layers/flatpak-apps.yaml"
   - path: "layers/gnome.yaml"
-    when: { desktop: "gnome" }
+    when:
+      desktop: "gnome"
 
 vars:
   user: "msytnyk"
@@ -196,7 +197,8 @@ packages:
       - "zsh"
       - "keyd"
       - "libvirt-daemon-system"
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
       - name: "terraform"
         repo: "hashicorp"
         version: "1.9.*"
@@ -275,7 +277,8 @@ packages:
       - name: "terraform-ls"
         hold: true
       - name: "pass"
-        when: { os: "darwin" }
+        when:
+          os: "darwin"
     remove: []
 ```
 
@@ -296,7 +299,8 @@ dconf:
     clock-show-weekday: true
     enable-animations: false
   /org/gnome/desktop/input-sources:
-    sources: { gvariant: "[('xkb', 'us'), ('xkb', 'ru'), ('xkb', 'ua+winkeys')]" }
+    sources:
+      gvariant: "[('xkb', 'us'), ('xkb', 'ru'), ('xkb', 'ua+winkeys')]"
     per-window: true
     show-all-sources: true
   /org/gnome/desktop/wm/keybindings:
@@ -331,12 +335,12 @@ Unknown keys are an error.
 | Form | Meaning |
 |---|---|
 | `- "vim"` | Plain name |
-| `- { debian: "7zip", fedora: "p7zip-plugins" }` | Per-distro name. A missing distro means the item is skipped there. |
+| `- debian: "7zip"` plus `fedora: "p7zip-plugins"` | Per-distro name. A missing distro means the item is skipped there. |
 | `- name: "terraform"` plus `version`, `hold`, `repo`, `source`, `sha256`, `when`, `requires` | Full form |
 
 ### Includes and merge rules
 
-- An include is a path or glob, relative to the including file, or an object `{path, when}`. Glob matches are sorted.
+- An include is a path or glob, relative to the including file, or a map with `path` and `when`. Glob matches are sorted.
 - Includes resolve depth-first. Cycles are an error, and the chain is shown. A file reached twice (diamond) is loaded once.
 - Precedence: spec over later layers over earlier layers.
 - Maps (`vars`, `settings`, `dconf`, `services`, `repos.*`, `requires`) deep-merge, and the higher-precedence key wins.
@@ -363,7 +367,9 @@ when:
 
 - Keys combine with AND. A list means OR. `!` negates, and values are globs.
 - `distro` also matches `ID_LIKE`.
-- `when` is allowed on include entries, package items, file entries, user groups and at the top of a layer.
+- `spec` matches the spec being applied: its file name, the file name without `.yaml` or `.sops.yaml`, or its `name:`. It is not allowed in `match`.
+- `when` is allowed on include entries, package items, file entries, user groups, blocks and at the top of a layer.
+- `blocks:` is a list of maps, each with `when` and the sections it applies to, in a spec or layer. A block whose `when` holds merges into its own file, in order, and wins over the file body. A block cannot hold `include`, `match`, `name` or another block.
 - `match` is allowed only in specs. A mismatch is a hard error.
 
 ### Variables
@@ -733,11 +739,13 @@ resources:
     keyd:
       enabled: true
       running: true
-      previous: { enabled: false, running: false }
+      previous:
+        enabled: false
+        running: false
 ```
 
 - Keys are sorted. `serial` goes up and `last_apply` changes only when resources change.
-- A remote spec adds `source: { url: "...", ref: "main", commit: "a1b2c3d..." }` to the header. Its state lives under `~/.local/state/msw/remote/` unless `--state` says otherwise (see "Remote sources").
+- A remote spec adds a `source` map with `url`, `ref` and `commit` to the header. Its state lives under `~/.local/state/msw/remote/` unless `--state` says otherwise (see "Remote sources").
 - Versions are recorded on purpose: after `msw update`, the git diff of the state shows exactly what was upgraded.
 - Writes are atomic (temp, fsync, rename), and a rolling backup is kept outside the repo.
 - Guards refuse to continue in these cases:
@@ -957,8 +965,9 @@ type Backend interface {
   - Download `install.sh` with `net/http` and run it with `NONINTERACTIVE=1`. An optional `settings.brew.installer_ref` pins a commit.
   - Print the `shellenv` hint once.
 - Brew always runs as the user and never through sudo. Your current role uses `become: true`, which brew rejects.
-- Observe: one call to `brew info --json=v2 --installed` (formulae with `installed_on_request`, pinned status, and casks), plus `brew tap`.
+- Observe: one call to `brew info --json=v2 --installed` (formulae with `installed_on_request`, pinned status, and casks), plus `brew tap` and `brew trust --json=v1`.
 - Install: classify unknown names with one `brew info --json=v2 <names>`, then run `brew install --formula|--cask`. `owner/tap/name` taps automatically.
+- Trust: a desired tap that brew does not trust gets `brew trust --tap`, before any install from it. A tap msw adds only for `owner/tap/name` items is left untrusted when each of those items is trusted by name. Untap also runs `brew untrust --tap`.
 - Install env: `HOMEBREW_NO_AUTO_UPDATE=1`, `HOMEBREW_NO_ENV_HINTS=1`.
 - Remove: `brew uninstall`, then `brew autoremove` if the setting is on.
 - Update: `brew update && brew upgrade`, with `--greedy` optional.
@@ -975,7 +984,7 @@ type Backend interface {
 
 ### `files`: user and system scope
 
-- Short form `src: "dest"`. Long form `src: {dest, method, mode, owner, group, decrypt, on_change, requires, when}`.
+- Short form `src: "dest"`. Long form: `src:` with a map of `dest`, `method`, `mode`, `owner`, `group`, `decrypt`, `on_change`, `requires`, `when`.
 - A SOPS source (detected from its metadata, or `decrypt: "sops"`) is decrypted in memory. A template that uses a sensitive value is sensitive too. Sensitive files default to mode `0600` and use the secret-safe state fields (see "Secrets (SOPS with age)").
 - `src` is relative to the declaring file, so layers carry their own files.
 - Methods:
@@ -997,7 +1006,7 @@ type Backend interface {
   - int becomes int32, float becomes double
   - string becomes `'...'`
   - a string list becomes `['a', 'b']`, `[]` becomes `@as []`
-  - `{ gvariant: "..." }` is passed through raw
+  - a map with only `gvariant: "..."` is passed through raw
 - Schema-aware typing: parse `*.gschema.xml` from system and extension schema dirs. msw then encodes `uint32` and other types correctly and warns on unknown keys. This catches your current `.../input-sources/sources/per-window` typo; the real key is `.../input-sources/per-window`. Keys of extensions that are not installed yet are deferred.
 - Observe: one `dconf dump <dir>/` per group.
 - Compare through a GVariant normalizer that handles whitespace, quote style, `@as []` and type prefixes. Without it, `[ '<Alt>q' ]` against `['<Alt>q']` would drift forever.

@@ -1,0 +1,19 @@
+---
+kind: layer
+packages:
+  brew:
+    install:
+      - zsh
+      - bat
+blocks:
+  - when: { spec: mbpmacos.yaml }
+    packages:
+      brew:
+        install:
+          - yabai
+          - skhd
+  - when: { os: linux }
+    files:
+      user:
+        b: "~/.b"
+        a: "~/.a"

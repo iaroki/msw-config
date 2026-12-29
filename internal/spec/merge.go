@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"msw/internal/facts"
 	"msw/internal/ytree"
 )
 
@@ -30,21 +29,26 @@ var unionLists = [][]string{
 // pkgItemKeys tell a full-form item that lacks a name apart from a per-distro map.
 var pkgItemKeys = ytree.StructKeys(PkgItem{})
 
+// BlockKeys are the top-level keys a blocks entry may set besides when.
+var BlockKeys = []string{"vars", "secrets", "settings", "requires", "system", "repos", "packages", "users", "files", "services", "dconf", "update", "hooks"}
+
 // finish interpolates every file before merging, so lists dedupe, files conflict and exclude match on resolved values.
 func (l *loader) finish(root *File) (*Spec, error) {
 	sources := map[string]Loc{}
 	trees := make([]*ytree.Node, len(l.order))
+	warnings := l.warn
 	for i, f := range l.order {
 		trees[i] = f.Tree.Clone()
-		if err := prepare(trees[i], f, l.opts, sources); err != nil {
+		w, err := prepare(trees[i], f, l.cond, l.opts.Env, sources)
+		if err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, w...)
 	}
 	in, err := newInterp(trees, l.opts)
 	if err != nil {
 		return nil, err
 	}
-	warnings := l.warn
 	merged := ytree.NewMap()
 	for i, t := range trees {
 		if err := in.expandTree(t); err != nil {
@@ -70,6 +74,7 @@ func (l *loader) finish(root *File) (*Spec, error) {
 		return nil, err
 	}
 	s.Tree = merged
+	s.Cond = l.cond
 	s.Root = root
 	s.Loaded = l.order
 	s.Sources = sources
@@ -88,10 +93,9 @@ func (l *loader) finish(root *File) (*Spec, error) {
 	return s, nil
 }
 
-// prepare filters one file's tree by conditions, resolves per-distro names and
-// rewrites files sources so they no longer depend on the declaring file.
-func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error {
-	fx := opts.Facts
+// prepare filters one file's tree by conditions, merges in its blocks that hold, resolves per-distro names
+// and rewrites files sources so they no longer depend on the declaring file.
+func prepare(t *ytree.Node, f *File, c Cond, env func(string) (string, bool), sources map[string]Loc) ([]string, error) {
 	for _, k := range []string{"kind", "version", "include", "when"} {
 		t.Delete(k)
 	}
@@ -99,13 +103,80 @@ func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error
 		t.Delete("name")
 		t.Delete("description")
 	}
+	blocks, err := activeBlocks(t, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := filterTree(t, f, c, env, sources); err != nil {
+		return nil, err
+	}
+	var warnings []string
+	for _, b := range blocks {
+		if err := filterTree(b, f, c, env, sources); err != nil {
+			return nil, err
+		}
+		m := &merger{block: true}
+		m.mergeMap(t, b, nil)
+		warnings = append(warnings, m.warnings...)
+	}
+	return warnings, nil
+}
+
+// activeBlocks removes blocks from a file tree and returns the bodies of those whose when holds, in order.
+// Every block is checked, so a mistake shows on machines where it does not apply too.
+func activeBlocks(t *ytree.Node, c Cond) ([]*ytree.Node, error) {
+	bl := t.Get("blocks")
+	t.Delete("blocks")
+	if bl.IsNull() {
+		return nil, nil
+	}
+	if !bl.IsSeq() {
+		return nil, ytree.Errorf(bl.Pos, "blocks: expected a list")
+	}
+	var out []*ytree.Node
+	for _, b := range bl.Items {
+		if !b.IsMap() || b.Entry("when") == nil {
+			return nil, ytree.Errorf(b.Pos, "blocks: expected a map with when and the sections it applies to")
+		}
+		body := ytree.NewMap()
+		body.Pos = b.Pos
+		for _, e := range b.Entries {
+			switch {
+			case e.Key == "when":
+			case slices.Contains(BlockKeys, e.Key):
+				body.Entries = append(body.Entries, e)
+			default:
+				return nil, ytree.Errorf(e.KeyPos, "blocks: %q is not allowed in a block (allowed: when, %s)", e.Key, strings.Join(BlockKeys, ", "))
+			}
+		}
+		ok, err := EvalWhen(b.Get("when"), c)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			out = append(out, body)
+		}
+	}
+	return out, nil
+}
+
+// blockBody drops the blocks.<n> prefix of a key path, so block fields follow the rules of the file body.
+func blockBody(p []string) []string {
+	if len(p) > 2 && p[0] == "blocks" {
+		return p[2:]
+	}
+	return p
+}
+
+// filterTree drops items whose when is false, resolves per-distro names and files sources.
+func filterTree(t *ytree.Node, f *File, c Cond, env func(string) (string, bool), sources map[string]Loc) error {
 	if pk := t.Get("packages"); pk.IsMap() {
 		for _, e := range pk.Entries {
 			if !slices.Contains(pkgManagers, e.Key) || !e.Value.IsMap() {
 				continue
 			}
 			if inst := e.Value.Get("install"); inst.IsSeq() {
-				items, err := filterItems(inst.Items, fx, true)
+				items, err := filterItems(inst.Items, c, true)
 				if err != nil {
 					return err
 				}
@@ -114,14 +185,14 @@ func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error
 		}
 	}
 	if us := t.Get("users"); us.IsSeq() {
-		items, err := filterItems(us.Items, fx, false)
+		items, err := filterItems(us.Items, c, false)
 		if err != nil {
 			return err
 		}
 		us.Items = items
 		for _, u := range us.Items {
 			if g := u.Get("groups"); g.IsSeq() {
-				gi, err := filterItems(g.Items, fx, false)
+				gi, err := filterItems(g.Items, c, false)
 				if err != nil {
 					return err
 				}
@@ -131,7 +202,7 @@ func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error
 	}
 	for _, sec := range [][]string{{"services"}, {"repos", "apt"}, {"repos", "dnf"}, {"repos", "release"}} {
 		if m := t.Lookup(sec...); m.IsMap() {
-			if err := filterMap(m, fx); err != nil {
+			if err := filterMap(m, c); err != nil {
 				return err
 			}
 		}
@@ -141,11 +212,11 @@ func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error
 			if !scope.Value.IsMap() {
 				continue
 			}
-			if err := filterMap(scope.Value, fx); err != nil {
+			if err := filterMap(scope.Value, c); err != nil {
 				return err
 			}
 			for _, e := range scope.Value.Entries {
-				loc, err := resolveSource(f, e.Key, opts.Env)
+				loc, err := resolveSource(f, e.Key, env)
 				if err != nil {
 					return ytree.Errorf(e.KeyPos, "%v", err)
 				}
@@ -158,12 +229,13 @@ func prepare(t *ytree.Node, f *File, opts Options, sources map[string]Loc) error
 }
 
 // filterItems drops items whose when is false and resolves per-distro forms.
-func filterItems(items []*ytree.Node, fx facts.Facts, pkg bool) ([]*ytree.Node, error) {
+func filterItems(items []*ytree.Node, c Cond, pkg bool) ([]*ytree.Node, error) {
+	fx := c.Facts
 	out := items[:0:0]
 	for _, it := range items {
 		if it.IsMap() {
 			if w := it.Get("when"); w != nil {
-				ok, err := EvalWhen(w, fx)
+				ok, err := EvalWhen(w, c)
 				if err != nil {
 					return nil, err
 				}
@@ -200,12 +272,12 @@ func filterItems(items []*ytree.Node, fx facts.Facts, pkg bool) ([]*ytree.Node, 
 	return out, nil
 }
 
-func filterMap(m *ytree.Node, fx facts.Facts) error {
+func filterMap(m *ytree.Node, c Cond) error {
 	kept := m.Entries[:0:0]
 	for _, e := range m.Entries {
 		if e.Value.IsMap() {
 			if w := e.Value.Get("when"); w != nil {
-				ok, err := EvalWhen(w, fx)
+				ok, err := EvalWhen(w, c)
 				if err != nil {
 					return err
 				}
@@ -259,7 +331,9 @@ func mergeFile(dst, src *ytree.Node, isRoot bool) []string {
 }
 
 type merger struct {
-	isRoot   bool
+	isRoot bool
+	// block merges a blocks entry into its own file: it overrides the file body without duplicate warnings.
+	block    bool
 	warnings []string
 }
 
@@ -361,6 +435,10 @@ func (m *merger) mergePkgList(dst, src *ytree.Node, p []string) {
 		name := itemName(it)
 		if i, ok := idx[name]; ok {
 			old := dst.Items[i]
+			if m.block {
+				dst.Items[i] = it
+				continue
+			}
 			if old.Pos.File == it.Pos.File && old.Pos.Line != it.Pos.Line {
 				m.warnings = append(m.warnings, fmt.Sprintf("%s: %q is listed twice in %s (also line %d)", it.Pos, name, ytree.JoinPath(p), old.Pos.Line))
 			}
@@ -443,13 +521,13 @@ func fileDest(n *ytree.Node) string {
 	return ""
 }
 
-// mergeFiles merges file entries keyed by source. A spec entry replaces the layers' entries for its dest;
-// checkFileDests reports any other dest that two entries share once every file is merged.
+// mergeFiles merges file entries keyed by source. A spec entry replaces the layers' entries for its dest,
+// and a block entry the file body's; checkFileDests reports any other dest that two entries share once every file is merged.
 func (m *merger) mergeFiles(dst, src *ytree.Node) {
 	for _, e := range src.Entries {
-		if dest := fileDest(e.Value); m.isRoot && dest != "" {
+		if dest := fileDest(e.Value); (m.isRoot || m.block) && dest != "" {
 			dst.Entries = slices.DeleteFunc(dst.Entries, func(d *ytree.Entry) bool {
-				return d.Key != e.Key && d.KeyPos.File != e.KeyPos.File && fileDest(d.Value) == dest
+				return d.Key != e.Key && (m.block || d.KeyPos.File != e.KeyPos.File) && fileDest(d.Value) == dest
 			})
 		}
 		cur := dst.Entry(e.Key)

@@ -50,7 +50,9 @@ resources:
   services:
     keyd:
       enabled: true
-      previous: { enabled: false, running: false }
+      previous:
+        enabled: false
+        running: false
 `
 	if string(data) != want {
 		t.Fatalf("got:\n%s", data)

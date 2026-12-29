@@ -315,7 +315,7 @@ func runSpecList(g *globals, cmd *cobra.Command) error {
 		}
 		match := t.Get("match")
 		verdict := "yes"
-		if ok, err := spec.EvalWhen(match, f); err != nil {
+		if ok, err := spec.EvalWhen(match, spec.Cond{Facts: f}); err != nil {
 			verdict = "error: " + err.Error()
 		} else if !ok {
 			verdict = "no"
@@ -380,7 +380,7 @@ func printIncludeTree(cmd *cobra.Command, s *app.Session) {
 				if when != nil {
 					cond = "  [when: " + describeCondition(when) + "]"
 				}
-				if ok, err := spec.EvalWhen(when, s.Facts); err != nil || !ok {
+				if ok, err := spec.EvalWhen(when, s.Spec.Cond); err != nil || !ok {
 					lines = append(lines, includeLine{text: ref + cond + "  (skipped)", skip: true})
 					continue
 				}
@@ -413,7 +413,7 @@ func printIncludeTree(cmd *cobra.Command, s *app.Session) {
 			if l.child != nil {
 				if lw := l.child.Tree.Get("when"); lw != nil {
 					text += "  [layer when: " + describeCondition(lw) + "]"
-					if ok, err := spec.EvalWhen(lw, s.Facts); err != nil || !ok {
+					if ok, err := spec.EvalWhen(lw, s.Spec.Cond); err != nil || !ok {
 						text += "  (skipped)"
 						descend = false
 					}

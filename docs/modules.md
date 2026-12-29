@@ -11,7 +11,7 @@ Every resource has an address `<module>:<id>`. Modules plan in rank order; the d
 | `repos.enable` | `repos.enable:<id>` | dnf, dnf5 | restore the previous enabled flag |
 | `repos.release` | `repos.release:<name>` | dnf, dnf5 | `dnf remove` of the release package |
 | `packages.system` | `packages.system:<name>` | apt, dnf, dnf5 | uninstall (created or adopted, hold released first); implicit ones are forgotten; an item with `replaces` swaps back to its primary old package |
-| `packages.brew` | `packages.brew:<name>`, `packages.brew.tap:<tap>`, `packages.brew:@bootstrap` | macOS, Linux | uninstall; untap when unused |
+| `packages.brew` | `packages.brew:<name>`, `packages.brew.tap:<tap>`, `packages.brew:@bootstrap` | macOS, Linux | uninstall; untap and untrust when unused |
 | `packages.flatpak` | `packages.flatpak:<app>`, `packages.flatpak.remote:<name>` | Linux | uninstall apps; forget remotes |
 | `users` | `users:<user>/group/<g>`, `users:<user>/shell`, `users:<user>/remove_group/<g>` | Linux | keep group membership; restore the previous shell |
 | `files` | `files:<dest>` | all | restore the takeover backup, else delete |

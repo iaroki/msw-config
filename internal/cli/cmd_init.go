@@ -28,7 +28,7 @@ ignore: |
 
 rules:
   braces:
-    max-spaces-inside: 70
+    forbid: "non-empty"
   brackets:
     forbid: "non-empty"
   colons: "enable"

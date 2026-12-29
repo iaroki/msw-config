@@ -166,9 +166,9 @@ func TestFormatErrors(t *testing.T) {
 func TestFormatEdgeCases(t *testing.T) {
 	cases := map[string]string{
 		"? >\n":                        "---\n\"\":\n",
-		"a: {b::}\n":                   "---\na: { b:: }\n",
-		"- {-}\n":                      "---\n- { \"-\" }\n",
-		"a: {b: , c}\n":                "---\na: { b:, c }\n",
+		"a: {b::}\n":                   "---\na:\n  b::\n",
+		"- {-}\n":                      "---\n- \"-\":\n",
+		"a: {b: , c}\n":                "---\na:\n  b:\n  c:\n",
 		"#\rx: 1\r\ny: 2\n":            "#\n---\nx: 1\ny: 2\n",
 		"#!/bin/msw\n#!x\na: 1  #!y\n": "#!/bin/msw\n# !x\n---\na: 1  # !y\n",
 		"a: 1\n#ENC[AES256_GCM,data:x,type:comment]\n#c\n": "---\na: 1\n#ENC[AES256_GCM,data:x,type:comment]\n# c\n",

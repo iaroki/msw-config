@@ -93,6 +93,7 @@ type Options struct {
 type loader struct {
 	ctx     context.Context
 	opts    Options
+	cond    Cond
 	visited map[string]*File
 	stack   []string
 	order   []*File
@@ -115,7 +116,7 @@ func Load(ctx context.Context, ref string, opts Options) (*Spec, error) {
 	if len(locs) != 1 {
 		return nil, fmt.Errorf("%s: expected exactly one spec file, found %d", ref, len(locs))
 	}
-	l := &loader{ctx: ctx, opts: opts, visited: map[string]*File{}}
+	l := &loader{ctx: ctx, opts: opts, cond: Cond{Facts: opts.Facts}, visited: map[string]*File{}}
 	root, err := l.load(locs[0], true)
 	if err != nil {
 		return nil, err
@@ -156,8 +157,9 @@ func (l *loader) load(loc Loc, isRoot bool) (*File, error) {
 		if err := checkMatch(f, l.opts.Facts); err != nil {
 			return nil, err
 		}
+		l.cond.Spec = SpecNames(f)
 	} else {
-		ok, err := EvalWhen(f.Tree.Get("when"), l.opts.Facts)
+		ok, err := EvalWhen(f.Tree.Get("when"), l.cond)
 		if err != nil {
 			return nil, err
 		}
@@ -202,7 +204,7 @@ func (l *loader) includes(f *File, inc *ytree.Node) error {
 		if ref == "" {
 			return ytree.Errorf(it.Pos, "include: empty path")
 		}
-		ok, err := EvalWhen(when, l.opts.Facts)
+		ok, err := EvalWhen(when, l.cond)
 		if err != nil {
 			return err
 		}
@@ -307,7 +309,7 @@ func (l *loader) decrypt(f *File, enc *ytree.Node, data []byte) (*ytree.Node, er
 	selective := slices.ContainsFunc([]string{"encrypted_regex", "encrypted_suffix", "encrypted_comment_regex"}, func(k string) bool { return enc.Lookup("sops", k) != nil })
 	tree.Delete("sops")
 	for _, p := range paths {
-		if n := tree.Lookup(p...); n != nil && (f.Undecrypted || selective || matchesAny(p, secretFields)) {
+		if n := tree.Lookup(p...); n != nil && (f.Undecrypted || selective || matchesAny(blockBody(p), secretFields)) {
 			n.Sensitive = true
 		}
 	}
@@ -359,7 +361,7 @@ func checkKind(f *File, isRoot bool) error {
 
 func checkMatch(f *File, fx facts.Facts) error {
 	m := f.Tree.Get("match")
-	ok, err := EvalWhen(m, fx)
+	ok, err := EvalWhen(m, Cond{Facts: fx})
 	if err != nil {
 		return err
 	}

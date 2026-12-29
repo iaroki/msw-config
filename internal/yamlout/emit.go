@@ -87,7 +87,7 @@ func (e *emitter) mapBody(n *ytree.Node, indent int) {
 // value writes what follows "key:" or "- ", including the newline.
 func (e *emitter) value(v *ytree.Node, indent int) {
 	switch {
-	case v != nil && v.Kind == ytree.MapKind && len(v.Entries) > 0 && !e.flowable(v):
+	case v != nil && v.Kind == ytree.MapKind && len(v.Entries) > 0:
 		e.b.WriteString(lineComment(v.LineComment) + "\n")
 		e.mapBody(v, indent+2)
 	case v != nil && v.Kind == ytree.SeqKind && len(v.Items) > 0:
@@ -119,7 +119,7 @@ func (e *emitter) seqBody(n *ytree.Node, indent int) {
 		}
 		e.b.WriteString(pad(indent) + "-")
 		switch {
-		case it != nil && it.Kind == ytree.MapKind && len(it.Entries) > 0 && !e.flowable(it):
+		case it != nil && it.Kind == ytree.MapKind && len(it.Entries) > 0:
 			// First entry shares the dash line.
 			first := it.Entries[0]
 			e.b.WriteString(" " + Key(first.Key) + ":")
@@ -170,27 +170,6 @@ func literalOK(s string, indent int) bool {
 				return false
 			}
 		}
-	}
-	return true
-}
-
-// flowable: a small map of scalars marked Flow renders as { k: "v" }.
-func (e *emitter) flowable(n *ytree.Node) bool {
-	if !n.Flow || n.Kind != ytree.MapKind {
-		return false
-	}
-	for _, en := range n.Entries {
-		v := en.Value
-		if v == nil || v.Kind == ytree.NullKind {
-			continue
-		}
-		if v.Kind == ytree.ScalarKind && !strings.Contains(v.Value, "\n") && v.LineComment == "" && len(v.HeadComment) == 0 {
-			continue
-		}
-		if (v.Kind == ytree.SeqKind && len(v.Items) == 0) || (v.Kind == ytree.MapKind && len(v.Entries) == 0) {
-			continue
-		}
-		return false
 	}
 	return true
 }

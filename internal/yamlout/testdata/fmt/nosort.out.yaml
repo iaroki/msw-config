@@ -15,14 +15,16 @@ packages:
       - "just"
       - "Lazygit"
       - name: "pass"
-        when: { os: "darwin" }
+        when:
+          os: "darwin"
     remove:
       - "zsh"
       - "bash"
   system:
     install:
       - "zsh"
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
       - "git"
     exclude:
       - "b*"

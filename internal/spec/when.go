@@ -2,6 +2,7 @@ package spec
 
 import (
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -9,11 +10,30 @@ import (
 	"msw/internal/ytree"
 )
 
-var whenKeys = []string{"os", "distro", "desktop", "hostname", "arch", "codename", "version", "wsl", "user"}
+var whenKeys = []string{"os", "distro", "desktop", "hostname", "arch", "codename", "version", "wsl", "user", "spec"}
+
+// Cond is what conditions are evaluated against: the machine and the spec being loaded.
+type Cond struct {
+	Facts facts.Facts
+	// Spec holds the names of the spec being loaded (see SpecNames); empty when evaluating match.
+	Spec []string
+}
+
+// SpecNames lists the names a spec answers to in when.spec: its file name,
+// the file name without .yaml or .sops.yaml, and its name.
+func SpecNames(f *File) []string {
+	base := filepath.Base(f.Loc.Path)
+	names := []string{base, strings.TrimSuffix(strings.TrimSuffix(base, ".yaml"), ".sops")}
+	if n := f.Tree.Get("name"); n.IsScalar() && n.Value != "" && !strings.HasPrefix(n.Value, "ENC[") {
+		names = append(names, n.Value)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
 
 // EvalWhen evaluates a condition map: keys combine with AND, a list means OR,
 // values are globs and "!" negates.
-func EvalWhen(n *ytree.Node, f facts.Facts) (bool, error) {
+func EvalWhen(n *ytree.Node, c Cond) (bool, error) {
 	if n.IsNull() {
 		return true, nil
 	}
@@ -21,7 +41,7 @@ func EvalWhen(n *ytree.Node, f facts.Facts) (bool, error) {
 		return false, ytree.Errorf(n.Pos, "when: expected a map of conditions")
 	}
 	for _, e := range n.Entries {
-		ok, err := evalKey(e, f)
+		ok, err := evalKey(e, c)
 		if err != nil {
 			return false, err
 		}
@@ -32,15 +52,18 @@ func EvalWhen(n *ytree.Node, f facts.Facts) (bool, error) {
 	return true, nil
 }
 
-func evalKey(e *ytree.Entry, f facts.Facts) (bool, error) {
+func evalKey(e *ytree.Entry, c Cond) (bool, error) {
 	if !slices.Contains(whenKeys, e.Key) {
 		return false, ytree.Errorf(e.KeyPos, "when: unknown condition %q (allowed: %s)", e.Key, strings.Join(whenKeys, ", "))
 	}
-	if e.Key == "wsl" {
+	switch {
+	case e.Key == "wsl":
 		if !e.Value.IsScalar() || e.Value.Type != ytree.BoolType {
 			return false, ytree.Errorf(e.Value.Pos, "when.wsl: expected true or false")
 		}
-		return (e.Value.Value == "true") == f.WSL, nil
+		return (e.Value.Value == "true") == c.Facts.WSL, nil
+	case e.Key == "spec" && len(c.Spec) == 0:
+		return false, ytree.Errorf(e.KeyPos, "spec: not allowed in match; use it in when")
 	}
 	var pats []*ytree.Node
 	switch {
@@ -51,7 +74,7 @@ func evalKey(e *ytree.Entry, f facts.Facts) (bool, error) {
 	default:
 		return false, ytree.Errorf(e.Value.Pos, "when.%s: expected a string or a list of strings", e.Key)
 	}
-	values := factValues(e.Key, f)
+	values := condValues(e.Key, c)
 	// A list is OR over positive patterns; negated patterns must all hold.
 	anyPositive, matchedPositive := false, false
 	for _, p := range pats {
@@ -83,8 +106,11 @@ func evalKey(e *ytree.Entry, f facts.Facts) (bool, error) {
 	return !anyPositive || matchedPositive, nil
 }
 
-func factValues(key string, f facts.Facts) []string {
+func condValues(key string, c Cond) []string {
+	f := c.Facts
 	switch key {
+	case "spec":
+		return c.Spec
 	case "distro":
 		return append([]string{f.Distro}, f.IDLike...)
 	case "os":

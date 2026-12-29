@@ -17,12 +17,14 @@ const sample = `# yaml-language-server: $schema=msw.schema.json
 ---
 kind: "spec"
 version: 1
-when: { os: "darwin" }
+when:
+  os: "darwin"
 packages:
   system:
     install:
       - "git"
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
       - name: "terraform"
         hold: true
         version: "1.9.*"
@@ -50,6 +52,17 @@ func TestRoundTripStable(t *testing.T) {
 	}
 	if again := MarshalDoc(Doc{Pre: []string{"yaml-language-server: $schema=msw.schema.json"}, Root: n2}); string(again) != string(out) {
 		t.Fatalf("not byte-stable:\n%s", again)
+	}
+}
+
+func TestFlowMapsExpand(t *testing.T) {
+	n, err := ytree.Parse("in.yaml", []byte("when: { os: \"darwin\" }\nitems:\n  - { a: \"b\", c: \"d\" }\nempty: {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "---\nwhen:\n  os: \"darwin\"\nitems:\n  - a: \"b\"\n    c: \"d\"\nempty: {}\n"
+	if out := MarshalDoc(Doc{Root: n}); string(out) != want {
+		t.Fatalf("got:\n%s", out)
 	}
 }
 

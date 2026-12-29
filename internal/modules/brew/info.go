@@ -103,6 +103,40 @@ type snapshot struct {
 	formulae map[string]int
 	casks    map[string]int
 	taps     map[string]bool
+	// trust is nil for a brew without "brew trust", which loads every tap.
+	trust *trust
+}
+
+// trust is what Homebrew may load from third-party taps: whole taps, or single formulae and casks.
+type trust struct {
+	taps  map[string]bool
+	items map[string]bool
+}
+
+// ParseTrust reads "brew trust --json=v1" output.
+func ParseTrust(data []byte) (*trust, error) {
+	var raw struct {
+		Taps     []string `json:"taps"`
+		Formulae []string `json:"formulae"`
+		Casks    []string `json:"casks"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parse brew trust: %w", err)
+	}
+	t := &trust{taps: map[string]bool{}, items: map[string]bool{}}
+	for _, n := range raw.Taps {
+		t.taps[strings.ToLower(n)] = true
+	}
+	for _, n := range append(raw.Formulae, raw.Casks...) {
+		t.items[strings.ToLower(n)] = true
+	}
+	return t, nil
+}
+
+// loads reports whether Homebrew loads a tap-qualified name without a trust prompt.
+func (s *snapshot) loads(name string) bool {
+	t := tapOf(name)
+	return s == nil || s.trust == nil || t == "" || s.trust.taps[t] || s.trust.items[strings.ToLower(name)]
 }
 
 func newSnapshot(pkgs []Pkg, taps []string) *snapshot {

@@ -11,7 +11,8 @@ match:
 include:
   - "layers/brew-cli.yaml"
   - path: "layers/gnome.yaml"
-    when: { desktop: "gnome" }
+    when:
+      desktop: "gnome"
 
 settings:
   packages:
@@ -26,7 +27,8 @@ settings:
 packages:
   system:
     install:
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
       - "git"
       - name: "terraform"
         repo: "hashicorp"

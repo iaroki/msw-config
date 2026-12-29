@@ -190,7 +190,7 @@ func TestStateEdges(t *testing.T) {
 	}
 	st.Set(resource.Addr("users", "u/group/g"), resource.Attrs{"previous": map[string]any{"groups": []any{"a", "b"}}, "small": map[string]any{"x": "1"}})
 	out := string(st.Marshal())
-	if !strings.Contains(out, "previous:\n        groups:\n          - \"a\"") || !strings.Contains(out, "small: { x: \"1\" }") {
-		t.Fatalf("flow style:\n%s", out)
+	if !strings.Contains(out, "previous:\n        groups:\n          - \"a\"") || !strings.Contains(out, "small:\n        x: \"1\"") {
+		t.Fatalf("block style:\n%s", out)
 	}
 }

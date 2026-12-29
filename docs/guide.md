@@ -159,7 +159,8 @@ match:
 include:
   - "layers/brew-cli.yaml"
   - path: "layers/gnome.yaml"
-    when: { desktop: "gnome" }
+    when:
+      desktop: "gnome"
 
 vars:
   user: "alice"
@@ -176,14 +177,15 @@ packages:
     install:
       - "git"
       - "zsh"
-      - { debian: "7zip", fedora: "p7zip-plugins" }
+      - debian: "7zip"
+        fedora: "p7zip-plugins"
 ```
 
-Top-level keys: `kind`, `version`, `name`, `description`, `match` (specs only), `include`, `vars`, `secrets`, `settings`, `requires`, `when` (layers only), `system`, `repos`, `packages`, `users`, `files`, `services`, `dconf`, `update`, `hooks`. Unknown keys are an error.
+Top-level keys: `kind`, `version`, `name`, `description`, `match` (specs only), `include`, `vars`, `secrets`, `settings`, `requires`, `when` (layers only), `blocks`, `system`, `repos`, `packages`, `users`, `files`, `services`, `dconf`, `update`, `hooks`. Unknown keys are an error.
 
 ### Includes and merging
 
-- An include is a path or glob relative to the including file, a URL (see [Remote specs](#remote-specs)), or `{ path, when }`.
+- An include is a path or glob relative to the including file, a URL (see [Remote specs](#remote-specs)), or a map with `path` and `when`.
 - Precedence: the spec wins over layers, and a later layer wins over an earlier one.
 - Maps (`vars`, `settings`, `services`, `dconf`, `repos.*`, `requires`) merge deeply; `users` merge by `name`.
 - Package lists are a union. `exclude:` in a package section drops an inherited item. The same name in `install` and `remove` is an error.
@@ -194,7 +196,7 @@ Top-level keys: `kind`, `version`, `name`, `description`, `match` (specs only), 
 
 ### Conditions
 
-`match:` in a spec must hold, otherwise the run fails (it stops you applying the macbook spec on the Fedora box). `when:` skips an include, a layer, a package item, a file entry, a user, a user group, a service or a repo when it does not hold.
+`match:` in a spec must hold, otherwise the run fails (it stops you applying the macbook spec on the Fedora box). `when:` skips an include, a layer, a block, a package item, a file entry, a user, a user group, a service or a repo when it does not hold.
 
 ```yaml
 when:
@@ -205,9 +207,36 @@ when:
   desktop: "gnome"
   hostname: "!work-*"
   wsl: false
+  spec: "debian.yaml"
 ```
 
-Keys combine with AND, a list means OR, values are globs, and `!` negates. `distro` also matches `ID_LIKE`, so `debian` matches Ubuntu.
+Keys combine with AND, a list means OR, values are globs, and `!` negates. `distro` also matches `ID_LIKE`, so `debian` matches Ubuntu. `spec` is the spec being applied: its file name (`mbpmacos.yaml`), the file name without `.yaml` or `.sops.yaml` (`mbpmacos`), or its `name:`. It lets a shared layer hold what only one spec wants. `spec` is not allowed in `match`.
+
+`blocks:` puts one condition on a group of settings instead of a `when:` on every item. Each block has a `when:` and any of `vars`, `secrets`, `settings`, `requires`, `system`, `repos`, `packages`, `users`, `files`, `services`, `dconf`, `update` and `hooks`:
+
+```yaml
+blocks:
+  - when:
+      spec: "mbpmacos.yaml"
+    packages:
+      brew:
+        install:
+          - "asmvik/formulae/skhd"
+          - "asmvik/formulae/yabai"
+    files:
+      user:
+        files/skhd/skhdrc: "~/.config/skhd/skhdrc"
+  - when:
+      os: "linux"
+      desktop: "gnome"
+    services:
+      keyd:
+        enabled: true
+```
+
+- Blocks whose `when` holds merge into their file in order, and a block wins over the rest of the file: a package item replaces the file's item of the same name, and a file entry replaces the file's entry for the same dest.
+- Items inside a block can still carry their own `when:`.
+- A block cannot hold `include` (use an include with `path` and `when`), `match`, `name` or another block.
 
 ### Variables
 
@@ -278,7 +307,7 @@ repos:
 
 - apt repos become deb822 files `/etc/apt/sources.list.d/msw-<name>.sources` with a keyring in `/etc/apt/keyrings/`. The key comes from `key_url` or an inline `key:`, and msw checks `key_fingerprint` before trusting it.
 - dnf repos become `/etc/yum.repos.d/msw-<name>.repo`. Inline `source:` works for both when you need full control.
-- Private repos take `auth: { login, password }`; put the password in a secret (see [Secrets](#secrets)).
+- Private repos take an `auth` map with `login` and `password`; put the password in a secret (see [Secrets](#secrets)).
 - The section for the other package manager is skipped and need not be complete, so one layer can carry apt and dnf variants.
 - `release` installs a repo that ships as a release package (RPM Fusion, EPEL-style repos). msw downloads `url`, checks that the package is the named `package` and that its signature verifies against `key_fingerprint`, imports that key into rpm and installs the file with dnf. Nothing is installed when the check fails. The key comes from the package itself (its `/etc/pki/rpm-gpg/` files) unless `key_url` names it; only a key with the given fingerprint is trusted. The fingerprints above are the RPM Fusion keys for Fedora 33 and later, from <https://rpmfusion.org/keys>.
 - A release repo counts as present when its exact package is installed and the repos of its `.repo` files are enabled. A disabled one is repaired by enabling those repos, so a hand-made setup is adopted without reinstalling. After a change msw refreshes their metadata.
@@ -292,7 +321,8 @@ repos:
 packages:
   system:
     install:
-      - { debian: "build-essential", fedora: "@development-tools" }
+      - debian: "build-essential"
+        fedora: "@development-tools"
       - name: "corp-vpn"
         source: "https://downloads.example.com/corp-vpn_amd64.deb"
         sha256: "<sha256 of the file>"
@@ -312,7 +342,8 @@ packages:
       - "hashicorp/tap/terraform-ls"
       - "neovim"
       - name: "pass"
-        when: { os: "darwin" }
+        when:
+          os: "darwin"
   flatpak:
     init: true
     install:
@@ -323,6 +354,7 @@ packages:
 - On dnf, `@name` installs a comps group and `@^name` an environment group.
 - A name that another package provides (`vim` is `vim-enhanced` on Fedora) is matched to the installed provider. Items with `replaces` are matched by exact name only, so a package that merely provides `ffmpeg` never counts as `ffmpeg`.
 - Plan checks that every package to install exists in the enabled repos and that dnf can resolve it, so a misspelled name (`gstreamer1-plugins-libav` instead of `gstreamer1-plugin-libav`) is blocked at plan time instead of failing the apply.
+- Homebrew loads formulae and casks of a third-party tap only once it is trusted (`brew trust`). msw trusts every tap in `taps:` and every tap an `owner/tap/name` item needs, before it installs from it; the plan shows `tap+trust` or `trust`. A tap whose items you trusted one by one (`brew trust --formula`) is left as it is. Untapping a tap also removes its trust. A brew without `brew trust` loads every tap, and msw skips the step.
 
 #### Replacing packages (dnf)
 
@@ -366,7 +398,7 @@ packages:
 - `exclusive: true` on a section makes the list authoritative: installed top-level packages that you installed yourself and that are not listed are removed (like `brew bundle --cleanup`). Dependencies and the base system are never candidates. Off by default.
 - A glob in `remove:` or `exclusive: true` never removes an Essential, required, important or `removal.protected` package: msw keeps it and says so. Naming such a package exactly is blocked (see [Safety rails](#safety-rails)).
 - `packages.brew.init: true` installs Homebrew if it is missing. Brew never runs through sudo.
-- `packages.flatpak.init: true` installs flatpak and the Flathub remote. Other remotes go under `remotes: { name: { url } }`; `scope: "user"` installs per user. A listed remote that exists but is disabled is enabled.
+- `packages.flatpak.init: true` installs flatpak and the Flathub remote. Other remotes go under `remotes`, as a map of name to `url`; `scope: "user"` installs per user. A listed remote that exists but is disabled is enabled.
 
 ### Users
 
@@ -442,10 +474,11 @@ dconf:
       - "<Alt>q"
     switch-applications: []
   /org/gnome/desktop/input-sources:
-    sources: { gvariant: "[('xkb', 'us'), ('xkb', 'ua')]" }
+    sources:
+      gvariant: "[('xkb', 'us'), ('xkb', 'ua')]"
 ```
 
-Groups look like `dconf dump`. YAML values become GVariant; installed GSettings schemas decide exact types and catch typos in key names. Schemas are found as GLib finds them: `GSETTINGS_SCHEMA_DIR`, then `XDG_DATA_HOME` and `XDG_DATA_DIRS`, plus GNOME Shell extension schema directories. `{ gvariant: "..." }` passes a raw value, which must match the schema type. Plans and state show type annotations where the plain text would be ambiguous (`uint32 300`, `@as []`), and a live value of the wrong type is drift that msw rewrites. Needs a GNOME session bus; otherwise the module is skipped with a reason. Dropping a key restores the value it had before msw changed it.
+Groups look like `dconf dump`. YAML values become GVariant; installed GSettings schemas decide exact types and catch typos in key names. Schemas are found as GLib finds them: `GSETTINGS_SCHEMA_DIR`, then `XDG_DATA_HOME` and `XDG_DATA_DIRS`, plus GNOME Shell extension schema directories. A map with only `gvariant: "..."` passes a raw value, which must match the schema type. Plans and state show type annotations where the plain text would be ambiguous (`uint32 300`, `@as []`), and a live value of the wrong type is drift that msw rewrites. Needs a GNOME session bus; otherwise the module is skipped with a reason. Dropping a key restores the value it had before msw changed it.
 
 ### Hooks and update settings
 
@@ -699,7 +732,7 @@ msw config validate
 
 ## Formatting and linting
 
-msw writes and expects one YAML style: `---` at the top, double-quoted strings, block lists, 2-space indentation, modes as strings (`mode: "0644"`), only `true`/`false` as booleans.
+msw writes and expects one YAML style: `---` at the top, double-quoted strings, block lists and block maps, 2-space indentation, modes as strings (`mode: "0644"`), only `true`/`false` as booleans. Flow collections such as `when: { os: "linux" }` or `[a, b]` are not allowed unless empty (`{}`, `[]`); `msw fmt` expands them.
 
 ```bash
 msw fmt                 # restyle the spec and every local layer it includes, keeping comments

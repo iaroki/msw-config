@@ -46,9 +46,10 @@ type Mod struct {
 	PollInterval time.Duration
 	PollTimeout  time.Duration
 
-	bin   string
-	kinds map[string]string
-	snap  *snapshot
+	bin      string
+	kinds    map[string]string
+	tapItems map[string][]string
+	snap     *snapshot
 }
 
 func New() *Mod { return &Mod{} }
@@ -140,6 +141,7 @@ func Prerequisites(rt *modules.Runtime) []string {
 func (m *Mod) Desired(rt *modules.Runtime) (*modules.DesiredSet, error) {
 	ds := &modules.DesiredSet{}
 	m.kinds = map[string]string{}
+	m.tapItems = map[string][]string{}
 	sec := section(rt)
 	if sec == nil {
 		return ds, nil
@@ -180,7 +182,11 @@ func (m *Mod) Desired(rt *modules.Runtime) (*modules.DesiredSet, error) {
 			d.Requires = append(d.Requires, a)
 		}
 		ds.Resources = append(ds.Resources, d)
-		if t := tapOf(it.Name); t != "" && !taps[t] {
+		t := tapOf(it.Name)
+		if t != "" {
+			m.tapItems[t] = append(m.tapItems[t], it.Name)
+		}
+		if t != "" && !taps[t] {
 			taps[t] = true
 			ds.Resources = append(ds.Resources, &resource.Desired{Addr: tapAddr(t), Implicit: true, Pos: it.Pos, Attrs: resource.Attrs{}})
 		}
@@ -242,7 +248,22 @@ func (m *Mod) observe(ctx context.Context, rt *modules.Runtime) (*snapshot, erro
 	if err != nil {
 		return nil, err
 	}
-	return newSnapshot(pkgs, ParseLines(taps)), nil
+	snap := newSnapshot(pkgs, ParseLines(taps))
+	snap.trust = m.observeTrust(ctx, rt)
+	return snap, nil
+}
+
+// observeTrust returns nil when brew has no trust command, so it loads every tap.
+func (m *Mod) observeTrust(ctx context.Context, rt *modules.Runtime) *trust {
+	out, err := m.brew(ctx, rt, false, "trust", "--json=v1")
+	if err != nil {
+		return nil
+	}
+	t, err := ParseTrust(out)
+	if err != nil {
+		return nil
+	}
+	return t
 }
 
 func (m *Mod) kindOf(rt *modules.Runtime, a resource.Address) string {
@@ -355,15 +376,29 @@ func planBootstrap(it *modules.PlanItem) *resource.Change {
 }
 
 func (m *Mod) planTap(rt *modules.Runtime, it *modules.PlanItem) *resource.Change {
-	c := modules.ThreeWay(it, true, nil)
+	trust := m.needsTrust(it)
+	var diff []resource.AttrDiff
+	if trust {
+		diff = []resource.AttrDiff{{Name: "trusted", Old: "false", New: "true"}}
+	}
+	c := modules.ThreeWay(it, !trust, diff)
+	verb := "tap"
+	if trust {
+		verb = "tap+trust"
+	}
 	switch c.Action {
 	case resource.Create:
-		c.Label = "tap"
+		c.Label = verb
 		if it.Desired.Implicit {
 			c.Detail = "for tap-qualified packages"
 		}
 	case resource.Recreate:
-		c.Label, c.Detail = "tap", c.Reason
+		c.Label, c.Detail = verb, c.Reason
+	case resource.Update:
+		c.Label, c.Detail = "trust", "tapped, but brew refuses to load untrusted taps"
+		if !it.InState {
+			c.Label = "adopt+trust"
+		}
 	case resource.Adopt:
 		c.Detail = "already tapped"
 		c.NewState = tapRecord(it.Desired, "adopted")
@@ -384,6 +419,28 @@ func (m *Mod) planTap(rt *modules.Runtime, it *modules.PlanItem) *resource.Chang
 		c.Detail = "removed from spec, not tapped"
 	}
 	return c
+}
+
+// needsTrust never widens trust the user gave to single items of an implicit tap.
+func (m *Mod) needsTrust(it *modules.PlanItem) bool {
+	if it.Desired == nil {
+		return false
+	}
+	// No snapshot means brew is not installed yet, and the brew a bootstrap installs has trust.
+	if m.snap == nil {
+		return true
+	}
+	if m.snap.trust == nil || m.snap.trust.taps[it.Addr.ID] {
+		return false
+	}
+	if !it.Desired.Implicit {
+		return true
+	}
+	return slices.ContainsFunc(m.tapItems[it.Addr.ID], func(n string) bool { return !m.snap.loads(n) })
+}
+
+func trusting(c *resource.Change) bool {
+	return slices.ContainsFunc(c.Diff, func(d resource.AttrDiff) bool { return d.Name == "trusted" })
 }
 
 func removing(rt *modules.Runtime, p Pkg) bool {
@@ -515,7 +572,8 @@ func (m *Mod) Preflight(ctx context.Context, rt *modules.Runtime, cs []*resource
 			removals = append(removals, c)
 		case c.Desired != nil && (c.Action == resource.Create || c.Action == resource.Recreate):
 			// brew info taps a tap-qualified name's tap by itself, so those wait for apply.
-			if t := tapOf(c.Addr.ID); c.Desired.Data.(*Data).Kind == "" && (t == "" || m.snap != nil && m.snap.taps[t]) {
+			// brew info also fails on an untrusted tap, which apply trusts first.
+			if t := tapOf(c.Addr.ID); c.Desired.Data.(*Data).Kind == "" && (t == "" || m.snap != nil && m.snap.taps[t] && m.snap.loads(c.Addr.ID)) {
 				unknown = append(unknown, c)
 			}
 		}
@@ -627,7 +685,7 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 			boot = append(boot, c)
 		case c.Addr.Module == TapModule:
 			switch {
-			case c.Action == resource.Create || c.Action == resource.Recreate:
+			case c.Action == resource.Create || c.Action == resource.Recreate || c.Action == resource.Update:
 				tapAdd = append(tapAdd, c)
 			case c.Action.IsRemoval():
 				tapDel = append(tapDel, c)
@@ -659,11 +717,23 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 		}
 	}
 	for _, c := range tapAdd {
-		if _, err := m.brew(ctx, rt, true, "tap", c.Addr.ID); err != nil {
-			results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
-			continue
+		if c.Action != resource.Update {
+			if _, err := m.brew(ctx, rt, true, "tap", c.Addr.ID); err != nil {
+				results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
+				continue
+			}
+		}
+		// Planned before brew was installed: trust only if the installed brew has the command.
+		if trusting(c) && (m.snap != nil || m.observeTrust(ctx, rt) != nil) {
+			if _, err := m.brew(ctx, rt, true, "trust", "--tap", c.Addr.ID); err != nil {
+				results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
+				continue
+			}
 		}
 		origin := c.State.String("origin")
+		if origin == "" && c.Action == resource.Update {
+			origin = "adopted"
+		}
 		results[c.Addr] = modules.OK(c, tapRecord(c.Desired, origin))
 	}
 	if len(removals) > 0 {
@@ -673,6 +743,12 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 		if _, err := m.brew(ctx, rt, true, "untap", c.Addr.ID); err != nil {
 			results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
 			continue
+		}
+		if m.snap != nil && m.snap.trust != nil && m.snap.trust.taps[c.Addr.ID] {
+			if _, err := m.brew(ctx, rt, true, "untrust", "--tap", c.Addr.ID); err != nil {
+				results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
+				continue
+			}
 		}
 		results[c.Addr] = modules.Forgotten(c)
 	}

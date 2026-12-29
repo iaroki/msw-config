@@ -120,24 +120,8 @@ func (s *State) Tree() *ytree.Node {
 	}
 	res := ytree.FromValue(s.Resources)
 	res.SortKeys()
-	// Small attribute maps such as previous: { enabled: false } read better inline.
-	res.Walk(func(p []string, n *ytree.Node) bool {
-		if len(p) == 3 && n.IsMap() && len(n.Entries) <= 3 && scalarsOnly(n) {
-			n.Flow = true
-		}
-		return true
-	})
 	root.Set("resources", res)
 	return root
-}
-
-func scalarsOnly(n *ytree.Node) bool {
-	for _, e := range n.Entries {
-		if !e.Value.IsScalar() && !e.Value.IsNull() {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *State) Marshal() []byte { return yamlout.Marshal(s.Tree()) }

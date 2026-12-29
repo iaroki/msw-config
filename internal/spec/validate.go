@@ -401,12 +401,12 @@ func checkDconfValue(v *ytree.Node) error {
 	case v.IsSeq():
 		for _, it := range v.Items {
 			if !it.IsScalar() {
-				return fmt.Errorf("lists may only hold scalars; use { gvariant: \"...\" } for complex values")
+				return fmt.Errorf("lists may only hold scalars; use a map with only gvariant: \"...\" for complex values")
 			}
 		}
 	case v.IsMap():
 		if len(v.Entries) != 1 || v.Entries[0].Key != "gvariant" || !v.Entries[0].Value.IsString() {
-			return fmt.Errorf("maps must be { gvariant: \"...\" }")
+			return fmt.Errorf("maps must hold only gvariant: \"...\"")
 		}
 	}
 	return nil
