@@ -25,6 +25,8 @@ type Pkg struct {
 	Pinned    bool
 	OnRequest bool
 	Aliases   []string
+	// Hidden is a formula keg that brew does not load because its tap is untrusted.
+	Hidden bool
 }
 
 type infoJSON struct {
@@ -105,6 +107,8 @@ type snapshot struct {
 	taps     map[string]bool
 	// trust is nil for a brew without "brew trust", which loads every tap.
 	trust *trust
+	// racks are installed formula names, including those brew info leaves out.
+	racks map[string]bool
 }
 
 // trust is what Homebrew may load from third-party taps: whole taps, or single formulae and casks.
@@ -184,6 +188,18 @@ func (s *snapshot) lookup(name, kind string) (Pkg, bool) {
 		}
 	}
 	return Pkg{}, false
+}
+
+// hidden finds a keg of a tap-qualified formula whose tap brew does not load yet.
+// brew info --installed leaves such kegs out, so they show only as racks.
+func (s *snapshot) hidden(name string) (Pkg, bool) {
+	if s == nil || tapOf(name) == "" || s.loads(name) || !s.racks[strings.ToLower(shortName(name))] {
+		return Pkg{}, false
+	}
+	if _, ok := s.formulae[strings.ToLower(shortName(name))]; ok {
+		return Pkg{}, false
+	}
+	return Pkg{Name: shortName(name), FullName: name, Kind: KindFormula, Tap: tapOf(name), OnRequest: true, Hidden: true}, true
 }
 
 func (s *snapshot) tapUsers(tap string) []Pkg {

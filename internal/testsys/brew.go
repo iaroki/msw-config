@@ -89,6 +89,7 @@ func (b *Brew) Wire(f *runner.Fake) *runner.Fake {
 	}
 	on("info", b.info)
 	on("tap", b.tap)
+	on("list", b.list)
 	on("untap", b.untap)
 	on("trust", func(args []string) (string, error) { return b.trust(args, true) })
 	on("untrust", func(args []string) (string, error) { return b.trust(args, false) })
@@ -250,6 +251,10 @@ func (b *Brew) info(args []string) (string, error) {
 	}{Formulae: []jsonFormula{}, Casks: []jsonCask{}}
 	if flags["--installed"] {
 		for _, n := range sortedKeys(b.Formulae) {
+			// brew skips installed formulae it cannot load.
+			if b.loadable(n) != nil {
+				continue
+			}
 			out.Formulae = append(out.Formulae, b.formulaJSON(n))
 		}
 		for _, n := range sortedKeys(b.Casks) {
@@ -272,6 +277,19 @@ func (b *Brew) info(args []string) (string, error) {
 	}
 	data, err := json.Marshal(out)
 	return string(data), err
+}
+
+// list handles "brew list --formula -1": rack names, read without loading formulae.
+func (b *Brew) list(args []string) (string, error) {
+	flags, _ := flagsAndNames(args)
+	if !flags["--formula"] || !flags["-1"] {
+		return "", fmt.Errorf("Error: unsupported brew list %s", strings.Join(args, " "))
+	}
+	var sb strings.Builder
+	for _, n := range sortedKeys(b.Formulae) {
+		sb.WriteString(short(n) + "\n")
+	}
+	return sb.String(), nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {

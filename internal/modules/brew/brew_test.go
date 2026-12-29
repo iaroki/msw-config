@@ -373,6 +373,35 @@ func TestUntrustedTapIsTrustedBeforeInstall(t *testing.T) {
 	}
 }
 
+func TestFormulaOfUntrustedTapIsAdopted(t *testing.T) {
+	h := newHarness(t, macos)
+	h.brew.TrustGate = true
+	h.brew.Taps["asmvik/formulae"] = true
+	h.brew.CatalogFormulae = map[string]string{"asmvik/formulae/skhd": "0.3.9", "asmvik/formulae/yabai": "7.1.16"}
+	h.brew.Formulae["asmvik/formulae/skhd"] = &testsys.BrewFormula{Version: "0.3.9", OnRequest: true}
+	h.brew.Formulae["asmvik/formulae/yabai"] = &testsys.BrewFormula{Version: "7.1.16"}
+	h.spec("packages:\n  brew:\n    install:\n      - \"asmvik/formulae/skhd\"\n      - \"asmvik/formulae/yabai\"\n")
+	_, p := h.plan()
+	want := "adopt packages.brew:asmvik/formulae/skhd; adopt packages.brew:asmvik/formulae/yabai; update packages.brew.tap:asmvik/formulae"
+	if got := summary(p); got != want {
+		t.Fatalf("plan: %s", got)
+	}
+	h.apply()
+	m := h.fake.Mutations()
+	if slices.ContainsFunc(m, func(c string) bool { return strings.HasPrefix(c, macBrew+" install") }) {
+		t.Fatalf("installed formulae must not be installed again: %v", m)
+	}
+	if i, j := index(m, macBrew+" trust --tap asmvik/formulae"), index(m, macBrew+" tab --installed-on-request --formula asmvik/formulae/yabai"); i < 0 || j < 0 || i > j {
+		t.Fatalf("the dependency must be marked after the trust: %v", m)
+	}
+	if st := h.state(formula("asmvik/formulae/skhd")); st.String("origin") != "adopted" || st.String("version") != "0.3.9" {
+		t.Fatalf("skhd state: %v", st)
+	}
+	if _, p2 := h.plan(); p2.HasChanges() {
+		t.Fatalf("idempotence: %s", summary(p2))
+	}
+}
+
 func TestTrustedFormulaKeepsTapUntrusted(t *testing.T) {
 	h := newHarness(t, macos)
 	h.brew.TrustGate = true

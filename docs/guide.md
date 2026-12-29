@@ -354,7 +354,7 @@ packages:
 - On dnf, `@name` installs a comps group and `@^name` an environment group.
 - A name that another package provides (`vim` is `vim-enhanced` on Fedora) is matched to the installed provider. Items with `replaces` are matched by exact name only, so a package that merely provides `ffmpeg` never counts as `ffmpeg`.
 - Plan checks that every package to install exists in the enabled repos and that dnf can resolve it, so a misspelled name (`gstreamer1-plugins-libav` instead of `gstreamer1-plugin-libav`) is blocked at plan time instead of failing the apply.
-- Homebrew loads formulae and casks of a third-party tap only once it is trusted (`brew trust`). msw trusts every tap in `taps:` and every tap an `owner/tap/name` item needs, before it installs from it; the plan shows `tap+trust` or `trust`. A tap whose items you trusted one by one (`brew trust --formula`) is left as it is. Untapping a tap also removes its trust. A brew without `brew trust` loads every tap, and msw skips the step.
+- Homebrew loads formulae and casks of a third-party tap only once it is trusted (`brew trust`). msw trusts every tap in `taps:` and every tap an `owner/tap/name` item needs, before it installs from it; the plan shows `tap+trust` or `trust`. A formula already installed from a tap that is not trusted yet is adopted, not installed again. A tap whose items you trusted one by one (`brew trust --formula`) is left as it is. Untapping a tap also removes its trust. A brew without `brew trust` loads every tap, and msw skips the step.
 
 #### Replacing packages (dnf)
 

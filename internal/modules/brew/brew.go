@@ -250,6 +250,16 @@ func (m *Mod) observe(ctx context.Context, rt *modules.Runtime) (*snapshot, erro
 	}
 	snap := newSnapshot(pkgs, ParseLines(taps))
 	snap.trust = m.observeTrust(ctx, rt)
+	if snap.trust != nil {
+		out, err := m.brew(ctx, rt, false, "list", "--formula", "-1")
+		if err != nil {
+			return nil, err
+		}
+		snap.racks = map[string]bool{}
+		for _, n := range ParseLines(out) {
+			snap.racks[strings.ToLower(n)] = true
+		}
+	}
 	return snap, nil
 }
 
@@ -300,7 +310,11 @@ func (m *Mod) Observe(ctx context.Context, rt *modules.Runtime, q *modules.Query
 		case a.ID == BootstrapID:
 			obs.Live[a] = &resource.Live{Exists: true, Attrs: resource.Attrs{"path": bin}}
 		default:
-			p, found := snap.lookup(a.ID, m.kindOf(rt, a))
+			kind := m.kindOf(rt, a)
+			p, found := snap.lookup(a.ID, kind)
+			if !found && kind != KindCask {
+				p, found = snap.hidden(a.ID)
+			}
 			obs.Live[a] = liveOf(p, found)
 			if found {
 				claimed[p.Kind+":"+p.FullName] = a
@@ -511,7 +525,10 @@ func (m *Mod) planPkg(rt *modules.Runtime, it *modules.PlanItem) (*resource.Chan
 		c.Label, c.Detail = "reinstall", c.Reason
 	case resource.Adopt:
 		c.Detail = "already installed"
-		if pkg.Kind == KindFormula && !pkg.OnRequest {
+		switch {
+		case pkg.Hidden:
+			c.Detail = "already installed, read once its tap is trusted"
+		case pkg.Kind == KindFormula && !pkg.OnRequest:
 			c.Detail = "already installed as a dependency"
 		}
 		c.NewState = record(it.Desired, pkg, "adopted")
@@ -736,6 +753,7 @@ func (m *Mod) Apply(ctx context.Context, rt *modules.Runtime, cs []*resource.Cha
 		}
 		results[c.Addr] = modules.OK(c, tapRecord(c.Desired, origin))
 	}
+	m.reveal(ctx, rt, append(append([]*resource.Change(nil), pinOnly...), adopt...), results)
 	if len(removals) > 0 {
 		m.remove(ctx, rt, removals, results)
 	}
@@ -900,6 +918,41 @@ func (m *Mod) install(ctx context.Context, rt *modules.Runtime, cs []*resource.C
 	for _, c := range single {
 		data := c.Desired.Data.(*Data)
 		run(data.Kind, []*resource.Change{c}, data.Item.Args)
+	}
+}
+
+// reveal reads kegs that were hidden behind an untrusted tap at plan time, now that the tap is trusted.
+func (m *Mod) reveal(ctx context.Context, rt *modules.Runtime, cs []*resource.Change, results map[resource.Address]resource.Result) {
+	var hidden []*resource.Change
+	for _, c := range cs {
+		if p, ok := c.Live.Data.(Pkg); ok && p.Hidden {
+			hidden = append(hidden, c)
+		}
+	}
+	if len(hidden) == 0 || rt.Opts.DryRun {
+		return
+	}
+	snap, err := m.observe(ctx, rt)
+	if err == nil {
+		m.snap = snap
+	}
+	for _, c := range hidden {
+		var p Pkg
+		ok := false
+		if err == nil {
+			p, ok = snap.lookup(c.Addr.ID, KindFormula)
+		}
+		switch {
+		case err != nil:
+			results[c.Addr] = resource.Result{Addr: c.Addr, Err: err}
+		case !ok:
+			results[c.Addr] = resource.Result{Addr: c.Addr, Err: fmt.Errorf("%s is installed, but brew does not load it from %s", c.Addr.ID, tapOf(c.Addr.ID))}
+		default:
+			c.Live = liveOf(p, true)
+			if c.Action == resource.Adopt {
+				c.NewState = record(c.Desired, p, "adopted")
+			}
+		}
 	}
 }
 
