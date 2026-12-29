@@ -158,6 +158,21 @@ func TestRenderHidesSensitive(t *testing.T) {
 	}
 }
 
+func TestRenderPreview(t *testing.T) {
+	c := change(resource.Update, "x")
+	c.Preview = "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new"
+	var buf bytes.Buffer
+	RenderPlan(&buf, &engine.Plan{Changes: []*resource.Change{c}}, Style{})
+	if !strings.Contains(buf.String(), "\n        --- a\n        +++ b\n        @@ -1 +1 @@\n        -old\n        +new\n") {
+		t.Fatalf("preview:\n%s", buf.String())
+	}
+	buf.Reset()
+	RenderPlan(&buf, &engine.Plan{Changes: []*resource.Change{c}}, Style{Color: true})
+	if !strings.Contains(buf.String(), cGreen+"        +new"+cReset) || !strings.Contains(buf.String(), cRed+"        -old"+cReset) {
+		t.Fatalf("colored preview:\n%q", buf.String())
+	}
+}
+
 func TestSummary(t *testing.T) {
 	if got := Summary(&engine.Plan{Changes: []*resource.Change{change(resource.Noop, "htop")}}); got != "No changes. The system matches the spec." {
 		t.Fatalf("no-op summary: %q", got)

@@ -43,8 +43,10 @@ type body struct {
 	// sourceSHA is the sha256 of the ciphertext (SOPS) or the template source; never of plaintext secrets.
 	sourceSHA string
 	sensitive bool
-	unknown   error
-	err       error
+	// mask is set for a template whose only sensitive content comes from secrets and sensitive vars.
+	mask    *mask
+	unknown error
+	err     error
 }
 
 func (d *Data) mode() uint32 {
@@ -295,6 +297,11 @@ func (m *Mod) load(rt *modules.Runtime, d *Data) *body {
 			b.err = err
 			return b
 		}
+		if sensitive && !b.sensitive {
+			if mk, err := maskTemplate(rt, d.Key, raw); err == nil {
+				b.mask = mk
+			}
+		}
 		raw = out
 		b.sensitive = b.sensitive || sensitive
 	}
@@ -334,14 +341,8 @@ func render(rt *modules.Runtime, name string, src []byte) ([]byte, bool, error) 
 	if err != nil {
 		return nil, false, err
 	}
-	env := map[string]string{}
-	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			env[k] = v
-		}
-	}
 	var buf bytes.Buffer
-	if err := t.Execute(&buf, map[string]any{"Vars": vars, "Facts": rt.Facts, "Env": env}); err != nil {
+	if err := t.Execute(&buf, map[string]any{"Vars": vars, "Facts": rt.Facts, "Env": envMap()}); err != nil {
 		if noKey != nil {
 			return nil, true, noKey
 		}
@@ -357,6 +358,16 @@ func render(rt *modules.Runtime, name string, src []byte) ([]byte, bool, error) 
 		}
 	}
 	return out, sensitive, nil
+}
+
+func envMap() map[string]string {
+	env := map[string]string{}
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
 }
 
 func entries(n *ytree.Node) []*ytree.Entry {

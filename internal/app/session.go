@@ -42,6 +42,7 @@ type Flags struct {
 	Identity        string
 	SkipSensitive   bool
 	ShowSensitive   bool
+	Diff            bool
 	AutoApprove     bool
 	DryRun          bool
 	FailFast        bool
@@ -623,6 +624,7 @@ func (s *Session) buildRuntime() {
 			OnConflict:      c.Apply.OnConflict,
 			SkipSensitive:   s.Flags.SkipSensitive || c.Secrets.OnMissingKey == "skip" || !c.Secrets.Enabled,
 			ShowSensitive:   s.Flags.ShowSensitive,
+			Diff:            s.Flags.Diff,
 			FailFast:        c.Apply.FailFast,
 			AllowRoot:       s.Flags.AllowRoot,
 		},

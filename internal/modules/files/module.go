@@ -197,6 +197,9 @@ func (m *Mod) planFile(ctx context.Context, rt *modules.Runtime, it *modules.Pla
 	}
 	c := modules.ThreeWay(it, contentEq && modeEq && ownerEq, diff)
 	c.Sensitive = b.sensitive
+	if rt.Opts.Diff && !contentEq && c.Action != resource.Noop && c.Action != resource.Adopt {
+		c.Preview = strings.TrimRight(unified(rt, d, b, live), "\n")
+	}
 	switch c.Action {
 	case resource.Create:
 		c.Detail = describe(rt, d, b)

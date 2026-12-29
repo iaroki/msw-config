@@ -34,7 +34,7 @@ Full user guide: [docs/guide.md](docs/guide.md).
 
 | Command | Purpose |
 |---|---|
-| `plan [selectors] [--out f]` | show changes; `--detailed-exitcode` exits 2 when there are any |
+| `plan [selectors] [--out f]` | show changes; `--diff` adds file content diffs, `--detailed-exitcode` exits 2 when there are any |
 | `apply [selectors\|plan.yaml]` | converge; `-y` for auto mode, `--update` upgrades first |
 | `check`, `refresh` | drift check (exit 2), sync state with the live system |
 | `update` | upgrade packages, respecting pins and holds |

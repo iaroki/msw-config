@@ -665,7 +665,7 @@ SOPS writes its own YAML style: no `---` and unquoted `ENC[...]` scalars. That v
 ### Guarantees
 
 - Plaintext lives only in memory. A temp file, when one is needed (system-scope install), is 0600 in a private 0700 dir and is removed afterwards.
-- Plan output, `--output json` and logs show `(sensitive)`. File diffs say `content differs (sensitive)` unless `--show-sensitive` is given.
+- Plan output, `--output json` and logs show `(sensitive)`. File diffs (`files diff`, `plan --diff`) mask template secrets and sensitive vars as `(sensitive:name)`; SOPS sources and sensitive inline content say `content differs (sensitive)`. `--show-sensitive` shows everything.
 - State never holds plaintext or a plain hash of it. Instead it records:
   - `source_sha256` of the ciphertext, to detect source changes
   - `hmac` of the plaintext, keyed with a per-machine random key at `~/.local/state/msw/hmac.key` (0600, never in the repo), to detect live edits and conflicts

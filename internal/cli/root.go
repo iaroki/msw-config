@@ -154,6 +154,7 @@ Exit codes: 0 success, 1 error, 2 changes or drift, 3 blocked by a safety rail.`
 	pf.StringVar(&g.f.Identity, "identity", "", "age identity file for SOPS decryption")
 	pf.BoolVar(&g.f.SkipSensitive, "skip-sensitive", false, "skip resources that cannot be decrypted")
 	pf.BoolVar(&g.f.ShowSensitive, "show-sensitive", false, "reveal sensitive values in plans and diffs")
+	pf.BoolVar(&g.f.Diff, "diff", false, "show file content diffs in plans, with sensitive values masked")
 	pf.BoolVarP(&g.f.AutoApprove, "auto-approve", "y", false, "auto mode: no prompts (also MSW_AUTO=1)")
 	pf.BoolVar(&g.f.DryRun, "dry-run", false, "log the commands that would change the system instead of running them")
 	pf.BoolVar(&g.f.FailFast, "fail-fast", false, "stop at the first failure")

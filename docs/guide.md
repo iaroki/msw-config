@@ -441,7 +441,8 @@ files:
 - `user` files are written as you; `system` files through sudo, with `mode`, `owner` and `group`.
 - An existing file that msw takes over is moved to `<dest>.msw-orig` and restored when you drop the entry.
 - If both the live file and the source changed since the last apply, that is a conflict. `msw plan` shows it as `resolve`; interactive `apply` then asks: overwrite, keep, diff, or pull the live file back into the source. Auto mode fails unless `--on-conflict overwrite|keep`.
-- `msw files diff <dest>` shows the difference; `msw files pull <dest>` copies a live edit back to the source.
+- `msw files diff <dest>` shows the difference; `msw files pull <dest>` copies a live edit back to the source. `--diff` on `plan`, `apply` or `check` prints the same diff under every file that changes.
+- In those diffs a template's secrets and sensitive vars appear as `(sensitive:name)`, on both the live and the new side. A live value in a line of the same shape that no longer matches the secret shows as `(sensitive:name, changed)`; other live text is shown as is. SOPS sources and sensitive inline `content` only say `content differs (sensitive)`. `--show-sensitive` shows the real values.
 - `on_change` runs once after the file changes.
 
 ### Services
@@ -526,7 +527,7 @@ msw apply plan.yaml
 
 `apply plan.yaml` reuses the spec, state file, targets, skips, `--no-deps` and `--skip-sensitive` recorded in the plan, so don't repeat those flags. `--var` values are not saved: pass the same `--var` flags again. `apply` refuses a saved plan if the spec, the remote commit or the state changed since.
 
-**Other useful flags:** `--dry-run` prints commands without running them, `--fail-fast` stops at the first failure (otherwise independent work continues and dependents of a failure are skipped), `--output json` for scripts, `-v` / `-vv` for more detail, `--detailed-exitcode` on `plan` to exit 2 when there are changes.
+**Other useful flags:** `--dry-run` prints commands without running them, `--fail-fast` stops at the first failure (otherwise independent work continues and dependents of a failure are skipped), `--output json` for scripts, `-v` / `-vv` for more detail, `--detailed-exitcode` on `plan` to exit 2 when there are changes, `--diff` to show file content diffs in the plan.
 
 Exit codes: 0 success, 1 error, 2 changes or drift (`check`, `plan --detailed-exitcode`), 3 blocked by a safety rail.
 
@@ -608,7 +609,7 @@ msw uses [SOPS](https://github.com/getsops/sops) with [age](https://github.com/F
          method: "template"
    ```
 
-Secrets may only end up in file content and repo `auth` fields. Anything that would put a secret on a command line (package names, hooks, dconf values) is a validation error. Files with secret content get mode `0600` by default, and plans, logs and `--output json` show `(sensitive)` instead of the value. `--show-sensitive` reveals values in a plan or `files diff`.
+Secrets may only end up in file content and repo `auth` fields. Anything that would put a secret on a command line (package names, hooks, dconf values) is a validation error. Files with secret content get mode `0600` by default, and plans, logs and `--output json` show `(sensitive)` instead of the value. File diffs (`files diff`, `plan --diff`) mask template secrets as `(sensitive:name)`. `--show-sensitive` reveals values in a plan or a diff.
 
 Which values count as sensitive: everything under `secrets:`, repo `auth` and file `content`. In a file whose `.sops.yaml` rule sets `encrypted_regex` or `encrypted_suffix`, every encrypted value is sensitive too. A whole-file encrypted layer can therefore carry package names that stay usable.
 

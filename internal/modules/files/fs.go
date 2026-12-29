@@ -434,6 +434,9 @@ func unified(rt *modules.Runtime, d *Data, b *body, live *liveFile) string {
 		return ""
 	}
 	if b.sensitive && !rt.Opts.ShowSensitive {
+		if b.mask != nil {
+			return maskedDiff(d, b.mask, live)
+		}
 		return "content differs (sensitive)"
 	}
 	from := d.Dest + " (live)"

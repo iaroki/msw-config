@@ -296,7 +296,9 @@ type Change struct {
 	// Detail is the short explanation column.
 	Detail string
 	Notes  []string
-	Reason string
+	// Preview is a multi-line view of the change, such as a file diff; shown under the change line.
+	Preview string
+	Reason  string
 	// Dependency marks a change pulled in by a selected resource.
 	Dependency bool
 	Drift      bool

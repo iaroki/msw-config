@@ -13,7 +13,7 @@ func newFilesCmd(g *globals) *cobra.Command {
 	var detailed bool
 	diff := &cobra.Command{
 		Use:   "diff <dest>",
-		Short: "Unified diff from the live file to the desired content (sensitive files need --show-sensitive)",
+		Short: "Unified diff from the live file to the desired content; sensitive values are masked unless --show-sensitive",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := g.open(cmd, true)

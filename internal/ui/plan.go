@@ -163,6 +163,11 @@ func renderChanges(w io.Writer, p *engine.Plan, st Style) {
 		if c.Blocked != "" {
 			fmt.Fprintln(w, st.paint(cRed, "        blocked: "+c.Blocked))
 		}
+		if c.Preview != "" {
+			for l := range strings.SplitSeq(c.Preview, "\n") {
+				fmt.Fprintln(w, st.previewLine(l))
+			}
+		}
 	}
 	if len(shown) > 0 {
 		fmt.Fprintln(w)
@@ -170,6 +175,22 @@ func renderChanges(w io.Writer, p *engine.Plan, st Style) {
 	for _, warn := range p.Warnings {
 		fmt.Fprintln(w, st.paint(cYellow, "warning: "+warn))
 	}
+}
+
+// previewLine indents a preview line and colors unified diff markers.
+func (s Style) previewLine(l string) string {
+	out := "        " + l
+	switch {
+	case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+		return s.paint(cBold, out)
+	case strings.HasPrefix(l, "@@"):
+		return s.paint(cCyan, out)
+	case strings.HasPrefix(l, "+"):
+		return s.paint(cGreen, out)
+	case strings.HasPrefix(l, "-"):
+		return s.paint(cRed, out)
+	}
+	return out
 }
 
 // Summary is the closing "Plan: ..." line.

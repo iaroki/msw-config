@@ -145,6 +145,7 @@ type Options struct {
 	OnConflict      string
 	SkipSensitive   bool
 	ShowSensitive   bool
+	Diff            bool
 	FailFast        bool
 	AllowRoot       bool
 	Prompt          Prompter

@@ -1050,7 +1050,7 @@ func TestMethodChange(t *testing.T) {
 func assertNoLeak(t *testing.T, p *engine.Plan, secrets ...string) {
 	t.Helper()
 	for _, c := range p.Changes {
-		texts := []string{c.Label, c.Detail, c.Reason, c.Blocked, strings.Join(c.Notes, " "), fmt.Sprint(c.Diff), fmt.Sprint(c.NewState)}
+		texts := []string{c.Label, c.Detail, c.Reason, c.Blocked, c.Preview, strings.Join(c.Notes, " "), fmt.Sprint(c.Diff), fmt.Sprint(c.NewState)}
 		if c.Live != nil {
 			texts = append(texts, fmt.Sprint(c.Live.Attrs))
 		}
@@ -1214,6 +1214,78 @@ func TestDryRun(t *testing.T) {
 	}
 	if got := h.fake.Mutations(); len(got) != 0 {
 		t.Fatalf("dry run ran: %v", got)
+	}
+}
+
+func TestPlanDiffPreview(t *testing.T) {
+	h := newHarness(t)
+	h.write("files/zsh/zshrc", "a\nb\n")
+	h.spec("files:\n  user:\n    files/zsh/zshrc: \"~/.zshrc\"\n")
+	h.mopts.Diff = true
+	_, p := h.plan()
+	if pv := change(t, p, "~/.zshrc").Preview; !strings.Contains(pv, "--- /dev/null") || !strings.Contains(pv, "+a\n+b") {
+		t.Fatalf("create preview: %q", pv)
+	}
+	h.apply()
+	if err := os.WriteFile(h.home_(".zshrc"), []byte("a\nlocal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p = h.plan()
+	if pv := change(t, p, "~/.zshrc").Preview; !strings.Contains(pv, "-local\n+b") || strings.HasSuffix(pv, "\n") {
+		t.Fatalf("update preview: %q", pv)
+	}
+	h.mopts.Diff = false
+	if _, p = h.plan(); change(t, p, "~/.zshrc").Preview != "" {
+		t.Fatal("preview without --diff")
+	}
+}
+
+func TestMaskedTemplateDiff(t *testing.T) {
+	h := newHarness(t)
+	h.write("files/git/gitconfig.tmpl", "[user]\n\tname = {{ secret \"name\" }}\n\temail = {{ secret \"email\" }}\n\tlogin = {{ .Vars.login }}\n[core]\n\teditor = vim\n")
+	h.spec("vars:\n  login: \"${secret.tok}\"\nsecrets:\n  name: \"Real Name\"\n  email: \"new@corp.test\"\n  tok: \"tok-value-123\"\n" +
+		"files:\n  user:\n    files/git/gitconfig.tmpl:\n      dest: \"~/.gitconfig\"\n      method: \"template\"\n")
+	live := "[user]\n    name = \"Real Name\"\n    email = old@corp.test\n    login = tok-value-123\n[core]\n    editor = nano\n"
+	if err := os.WriteFile(h.home_(".gitconfig"), []byte(live), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.mopts.Diff = true
+	e, p := h.plan()
+	c := change(t, p, "~/.gitconfig")
+	assertNoLeak(t, p, "Real Name", "new@corp.test", "old@corp.test", "tok-value-123")
+	for _, want := range []string{
+		"+++ files/git/gitconfig.tmpl (sensitive values masked)",
+		"-    name = \"(sensitive:name)\"",
+		"-    email = (sensitive:email, changed)",
+		"-    login = (sensitive:vars.login)",
+		"-    editor = nano",
+		"+\tname = (sensitive:name)",
+		"+\temail = (sensitive:email)",
+		"+\tlogin = (sensitive:vars.login)",
+		"+\teditor = vim",
+	} {
+		if !strings.Contains(c.Preview, want) {
+			t.Fatalf("preview lacks %q:\n%s", want, c.Preview)
+		}
+	}
+	d, err := files.Diff(context.Background(), e.RT, "~/.gitconfig")
+	if err != nil || d != c.Preview+"\n" {
+		t.Fatalf("files diff: %q %v", d, err)
+	}
+
+	same := strings.NewReplacer("old@corp.test", "new@corp.test", "nano", "vim", "    ", "\t", "\"Real Name\"", "Real Name").Replace(live)
+	if err := os.WriteFile(h.home_(".gitconfig"), []byte(same+"extra\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p = h.plan()
+	if pv := change(t, p, "~/.gitconfig").Preview; !strings.Contains(pv, "-extra") || strings.Contains(pv, "changed") || strings.Contains(pv, "new@corp.test") {
+		t.Fatalf("unchanged secrets preview: %q", pv)
+	}
+
+	h.mopts.ShowSensitive = true
+	_, p = h.plan()
+	if pv := change(t, p, "~/.gitconfig").Preview; !strings.Contains(pv, " \tlogin = tok-value-123") {
+		t.Fatalf("--show-sensitive preview: %q", pv)
 	}
 }
 
