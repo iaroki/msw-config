@@ -1006,7 +1006,7 @@ func TestAcc3Files(t *testing.T) {
 		e.write("files/cfg/b.conf", "b\n")
 		e.write("files/cfg/old.bak", "x\n")
 		e.write("files/link", "l\n")
-		e.write("files/t.tmpl", "user={{ .Vars.user }} host={{ .Facts.Hostname }} env={{ .Env.MSW_T3 }}\n")
+		e.write("files/t.tmpl", "user={{ .Vars.user }} host={{ .Facts.Hostname }} spec={{ .Facts.Spec }} env={{ .Env.MSW_T3 }}\n")
 		t.Setenv("MSW_T3", "e3")
 		sp := e.spec("vars:\n  user: \"alice\"\nfiles:\n  user:\n    files/cfg/:\n      dest: \"~/.config/app/\"\n      on_change: \"reload-app\"\n      ignore:\n        - \"*.bak\"\n" +
 			"    files/link:\n      dest: \"~/.link\"\n      method: \"symlink\"\n    files/t.tmpl:\n      dest: \"~/.t\"\n      method: \"template\"\n")
@@ -1018,7 +1018,7 @@ func TestAcc3Files(t *testing.T) {
 		if l, err := os.Readlink(filepath.Join(e.home, ".link")); err != nil || l != filepath.Join(e.dir, "files", "link") {
 			t.Fatalf("symlink: %q %v", l, err)
 		}
-		if got := e.read("~/.t"); got != "user=alice host=debian env=e3\n" {
+		if got := e.read("~/.t"); got != "user=alice host=debian spec=debian env=e3\n" {
 			t.Fatalf("template: %q", got)
 		}
 		if n := strings.Count(strings.Join(e.fake.Commands(), "\n"), "reload-app"); n != 1 {

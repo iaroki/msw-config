@@ -240,7 +240,7 @@ blocks:
 
 ### Variables
 
-`${name}` refers to `vars`. Built-ins: `${facts.home}`, `${facts.user}`, `${facts.hostname}`, `${facts.distro}`, `${facts.codename}`, `${facts.version}`, `${facts.arch}`, `${env.NAME}` and `${secret.name}`. `--var name=value` overrides a variable for one run. Write `$${` for a literal `${`. An unknown variable is an error. Map keys are never interpolated; only values are.
+`${name}` refers to `vars`. Built-ins: `${facts.home}`, `${facts.user}`, `${facts.hostname}`, `${facts.distro}`, `${facts.codename}`, `${facts.version}`, `${facts.arch}`, `${facts.spec}`, `${env.NAME}` and `${secret.name}`. `facts.spec` is the spec being applied, as its file name without `.yaml` or `.sops.yaml` (`macbook` for `macbook.yaml`); layers see the spec that includes them. `--var name=value` overrides a variable for one run. Write `$${` for a literal `${`. An unknown variable is an error. Map keys are never interpolated; only values are.
 
 ### Dependencies
 
@@ -436,7 +436,7 @@ files:
 
 - The key is the source path, relative to the file that declares it, so layers carry their own files. The short form is `source: "dest"`.
 - A source can also be absolute, start with `~/`, or use environment variables: `$HOME/dotfiles/zshrc`, `${env.XDG_CONFIG_HOME}/nvim/`. An unset variable is an error and `$$` is a literal `$`. Any other `${...}` stays as written, because keys are not interpolated. Remote specs accept only relative sources.
-- `method`: `copy` (default), `symlink`, or `template` (Go `text/template` with `.Vars`, `.Facts`, `.Env` and `{{ secret "name" }}`).
+- `method`: `copy` (default), `symlink`, or `template` (Go `text/template` with `.Vars`, `.Facts`, `.Env` and `{{ secret "name" }}`). Facts use Go field names: `{{ .Facts.Hostname }}`, `{{ .Facts.Spec }}`.
 - A directory source manages every file in it; `ignore:` adds glob exclusions.
 - `user` files are written as you; `system` files through sudo, with `mode`, `owner` and `group`.
 - An existing file that msw takes over is moved to `<dest>.msw-orig` and restored when you drop the entry.

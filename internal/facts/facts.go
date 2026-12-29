@@ -38,6 +38,8 @@ type Facts struct {
 	MachineID  string   `json:"machine_id"`
 	Systemd    bool     `json:"systemd"`
 	Root       bool     `json:"root"`
+	// Spec is set by the spec loader, not detected.
+	Spec string `json:"spec,omitempty"`
 }
 
 // Detect gathers facts. lookPath and readFile are taken from the OS.
@@ -273,6 +275,8 @@ func (f Facts) Value(name string) (string, bool) {
 		return f.BrewPrefix, true
 	case "wsl":
 		return strconv.FormatBool(f.WSL), true
+	case "spec":
+		return f.Spec, true
 	}
 	return "", false
 }

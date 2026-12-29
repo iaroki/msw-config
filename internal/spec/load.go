@@ -158,6 +158,8 @@ func (l *loader) load(loc Loc, isRoot bool) (*File, error) {
 			return nil, err
 		}
 		l.cond.Spec = SpecNames(f)
+		l.opts.Facts.Spec = SpecStem(f)
+		l.cond.Facts.Spec = l.opts.Facts.Spec
 	} else {
 		ok, err := EvalWhen(f.Tree.Get("when"), l.cond)
 		if err != nil {

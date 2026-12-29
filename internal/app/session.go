@@ -183,6 +183,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 		return err
 	}
 	s.Spec = sp
+	s.Facts.Spec = sp.Cond.Facts.Spec
 	sp.Tree.Walk(func(_ []string, n *ytree.Node) bool {
 		if n.IsScalar() && n.Sensitive && n.Value != "" {
 			s.Hooks.redactor.Add(n.Value)

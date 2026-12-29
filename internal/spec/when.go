@@ -22,13 +22,17 @@ type Cond struct {
 // SpecNames lists the names a spec answers to in when.spec: its file name,
 // the file name without .yaml or .sops.yaml, and its name.
 func SpecNames(f *File) []string {
-	base := filepath.Base(f.Loc.Path)
-	names := []string{base, strings.TrimSuffix(strings.TrimSuffix(base, ".yaml"), ".sops")}
+	names := []string{filepath.Base(f.Loc.Path), SpecStem(f)}
 	if n := f.Tree.Get("name"); n.IsScalar() && n.Value != "" && !strings.HasPrefix(n.Value, "ENC[") {
 		names = append(names, n.Value)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
+}
+
+// SpecStem is the spec's file name without .yaml or .sops.yaml.
+func SpecStem(f *File) string {
+	return strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f.Loc.Path), ".yaml"), ".sops")
 }
 
 // EvalWhen evaluates a condition map: keys combine with AND, a list means OR,

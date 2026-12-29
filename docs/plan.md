@@ -374,7 +374,7 @@ when:
 
 ### Variables
 
-- `${name}` refers to `vars`. Built-ins: `${facts.home|user|hostname|distro|codename|version|arch}` and `${env.NAME}`.
+- `${name}` refers to `vars`. Built-ins: `${facts.home|user|hostname|distro|codename|version|arch|spec}` and `${env.NAME}`.
 - Interpolation applies to string values only. Write `$${` for a literal `${`. An unknown variable is an error.
 - Precedence: `--var k=v` over spec over layers.
 - Templates (`method: "template"`) use Go `text/template` with `.Vars`, `.Facts` and `.Env`, and `missingkey=error`.

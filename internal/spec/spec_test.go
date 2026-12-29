@@ -289,6 +289,20 @@ func TestInterpolation(t *testing.T) {
 	}
 }
 
+func TestSpecFact(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"macbook.yaml": specYAML("name: \"laptop\"\ninclude:\n  - \"l.yaml\"\nvars:\n  profile: \"${facts.spec}\"\n"),
+		"l.yaml":       layerYAML("system:\n  hostname: \"${facts.spec}-${profile}\"\n"),
+	})
+	s, err := load(t, dir, "macbook.yaml", debianFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.System.Hostname != "macbook-macbook" || s.Cond.Facts.Spec != "macbook" {
+		t.Errorf("hostname %q, facts.spec %q", s.System.Hostname, s.Cond.Facts.Spec)
+	}
+}
+
 func TestWhen(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
 		"spec.yaml": `---
