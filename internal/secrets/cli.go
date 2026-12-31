@@ -52,6 +52,16 @@ func (c *CLI) Encrypt(ctx context.Context, file string, inPlace bool) ([]byte, e
 	return c.output(ctx, abs, nil, "encrypt", abs)
 }
 
+// EncryptData encrypts plain as if it were the file at name, so the .sops.yaml rules for name apply.
+// The plaintext goes through stdin and never touches the disk.
+func (c *CLI) EncryptData(ctx context.Context, name string, plain []byte) ([]byte, error) {
+	abs, err := filepath.Abs(name)
+	if err != nil {
+		return nil, err
+	}
+	return c.output(ctx, abs, plain, "encrypt", "--filename-override", abs)
+}
+
 // Edit runs sops edit attached to Stdin, Stdout and Stderr. An unchanged file is not an error.
 func (c *CLI) Edit(ctx context.Context, file string) error {
 	abs, err := filepath.Abs(file)

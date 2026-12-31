@@ -28,9 +28,9 @@ func token(name string) string { return "(sensitive:" + name + ")" }
 // maskTemplate renders src again with tokens in place of secrets and sensitive vars.
 func maskTemplate(rt *modules.Runtime, name string, src []byte) (*mask, error) {
 	mk := &mask{values: map[string]string{}}
-	var vars, secrets map[string]string
+	var vars map[string]string
 	if rt.Spec != nil {
-		vars, secrets = rt.Spec.Vars, rt.Spec.Secrets
+		vars = rt.Spec.Vars
 	}
 	masked := make(map[string]string, len(vars))
 	for k, v := range vars {
@@ -47,7 +47,10 @@ func maskTemplate(rt *modules.Runtime, name string, src []byte) (*mask, error) {
 	}
 	funcs := template.FuncMap{
 		"secret": func(n string) (string, error) {
-			v, ok := secrets[n]
+			v, ok, err := secretValue(rt, n)
+			if err != nil {
+				return "", err
+			}
 			if !ok {
 				return "", fmt.Errorf("unknown secret %q", n)
 			}

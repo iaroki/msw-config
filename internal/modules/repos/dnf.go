@@ -43,6 +43,7 @@ func dnfDesired(rt *modules.Runtime, name string, r spec.DnfRepo) (*resource.Des
 	}
 	if r.Auth != nil {
 		d.Sensitive = true
+		d.Unknown = rt.Spec != nil && rt.Spec.HasUnknown("repos", "dnf", name, "auth")
 		addSensitive(rt, r.Auth)
 	}
 	return d, nil

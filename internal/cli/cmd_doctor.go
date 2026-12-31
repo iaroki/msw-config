@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -128,6 +130,21 @@ func runDoctor(g *globals, cmd *cobra.Command) error {
 		need["systemctl"] = "services"
 	}
 	want := map[string]string{"sops": "msw secret commands", "git": "git:: sources"}
+	if uses("git") {
+		need["git"] = "git"
+	}
+	if s != nil {
+		for _, name := range slices.Sorted(maps.Keys(s.Spec.Secrets)) {
+			if sec := s.Spec.Secrets[name]; sec.IsRef() {
+				need[sec.Backend()] = "secrets." + name
+			}
+		}
+	}
+	if uses("downloads") {
+		want["tar"] = "downloads: .tar.xz and .tar.zst assets"
+		want["xz"] = "downloads: .tar.xz assets"
+		want["zstd"] = "downloads: .tar.zst assets"
+	}
 	if uses("packages", "brew") {
 		want["brew"] = "packages.brew (msw bootstrap installs it)"
 	}
@@ -135,7 +152,7 @@ func runDoctor(g *globals, cmd *cobra.Command) error {
 		want["flatpak"] = "packages.flatpak (installed as a system package)"
 	}
 
-	names := []string{c.Privilege.Method, "apt-get", "dnf", "brew", "flatpak", "dconf", "systemctl", "sops", "git"}
+	names := []string{c.Privilege.Method, "apt-get", "dnf", "brew", "flatpak", "dconf", "systemctl", "sops", "git", "pass", "passage", "tar", "xz", "zstd"}
 	if f.SystemPM == "dnf5" {
 		names = append(names, "dnf5")
 	}

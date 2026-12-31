@@ -103,3 +103,90 @@ func TestNoPlaintextLeaks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+const passCanary = "canary-pass-51b0d7"
+
+func TestPassSecretsDoNotLeak(t *testing.T) {
+	e := newEnv(t)
+	home := filepath.Join(e.dir, "home")
+	e.facts.Home = home
+	calls := filepath.Join(e.dir, "pass-calls")
+	stub := writeTestFile(t, filepath.Join(e.dir, "bin", "pass"), "#!/bin/sh\necho \"$*\" >> \""+calls+"\"\n[ \"$3\" = \"dev/tok\" ] || exit 1\necho \""+passCanary+"\"\n")
+	if err := os.Chmod(stub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MSW_BIN_PASS", stub)
+	sp := e.spec("secrets:\n  tok:\n    pass: \"dev/tok\"\n" +
+		"scripts:\n  login:\n    run: \"echo login\"\n    env:\n      TOKEN: \"${secret.tok}\"\n" +
+		"edits:\n  ~/.npmrc:\n    format: \"kv\"\n    set:\n      \"//registry.npmjs.org/:_authToken\": \"${secret.tok}\"\n")
+
+	for _, args := range [][]string{{"validate", "-s", sp}, {"graph", "-s", sp}, {"render", "-s", sp}, {"secret", "list", "-s", sp}} {
+		if out, code := e.run(args...); code != 0 {
+			t.Fatalf("%v: exit %d\n%s", args, code, out)
+		}
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Fatalf("validate, graph, render and secret list must not call pass: %s", readTestFile(t, calls))
+	}
+
+	var outputs []string
+	for _, args := range [][]string{
+		{"plan", "-s", sp},
+		{"plan", "-s", sp, "--output", "json"},
+		{"apply", "-s", sp, "-vv"},
+		{"plan", "-s", sp, "-vv"},
+	} {
+		out, code := e.run(args...)
+		if code != 0 {
+			t.Fatalf("%v: exit %d\n%s", args, code, out)
+		}
+		outputs = append(outputs, out)
+	}
+	if got := readTestFile(t, calls); strings.Count(got, "show -- dev/tok") != 4 {
+		t.Fatalf("pass must run once per command:\n%s", got)
+	}
+	ran := false
+	for _, c := range e.fake.Calls {
+		if strings.Contains(c.String(), passCanary) {
+			t.Fatalf("a command line holds the secret: %s", c.String())
+		}
+		for _, kv := range c.Env {
+			ran = ran || kv == "TOKEN="+passCanary
+		}
+	}
+	if !ran {
+		t.Fatal("the script did not get the secret in its environment")
+	}
+	npmrc := filepath.Join(home, ".npmrc")
+	if got := readTestFile(t, npmrc); !strings.Contains(got, passCanary) {
+		t.Fatalf("edit not applied: %q", got)
+	}
+	if info, _ := os.Stat(npmrc); info.Mode().Perm() != 0o600 {
+		t.Fatalf("a file created for a secret edit must be 0600, got %v", info.Mode().Perm())
+	}
+	for i, o := range outputs {
+		if strings.Contains(o, passCanary) {
+			t.Fatalf("output %d leaks the secret:\n%s", i, o)
+		}
+	}
+	gens, _ := filepath.Glob(filepath.Join(e.dir, "state", "msw", "generations", "*", "*.yaml"))
+	if len(gens) == 0 {
+		t.Fatal("no generation was recorded, so the check below proves nothing")
+	}
+	err := filepath.WalkDir(e.dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || p == npmrc || p == stub {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), passCanary) {
+			t.Errorf("%s contains the plaintext secret", p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

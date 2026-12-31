@@ -240,6 +240,11 @@ func (e *Engine) plan(ctx context.Context, graphOnly bool) (*Plan, error) {
 	if err := addRequiresMap(g, rt, desired); err != nil {
 		return nil, err
 	}
+	for _, m := range mods {
+		if rl, ok := m.(modules.RunsLast); ok && supported[m.Name()] {
+			addLastEdges(g, desired, m, rl)
+		}
+	}
 	if err := g.FindCycle(); err != nil {
 		return nil, err
 	}
@@ -408,6 +413,17 @@ func (e *Engine) plan(ctx context.Context, graphOnly bool) (*Plan, error) {
 			if live == nil {
 				live = &resource.Live{}
 			}
+			if d := desired[a]; d != nil && d.Unknown {
+				if !rt.Opts.SkipSensitive {
+					perr.add("%s: unknown (a secret cannot be decrypted); provide the key or pass --skip-sensitive to skip it", a)
+					continue
+				}
+				reason := "unknown (cannot decrypt), skipped"
+				c := &resource.Change{Addr: a, Action: resource.Noop, Desired: d, Live: live, State: st, Sensitive: true, Reason: reason, Detail: reason}
+				p.ByAddr[a] = c
+				rt.SetPending(c)
+				continue
+			}
 			c, err := m.Plan(ctx, rt, &modules.PlanItem{Addr: a, Desired: desired[a], State: st, InState: inState, Live: live, Absent: absent[a]})
 			if err != nil {
 				perr.add("%s: %v", a, err)
@@ -474,6 +490,40 @@ func (e *PlanError) orNil() error {
 }
 
 // addRequiresMap adds the edges of the top-level requires: map from selectors to addresses.
+// ReasonRunsLast marks the order edges added for RunsLast modules.
+const ReasonRunsLast = "runs last"
+
+// addLastEdges orders each resource of a RunsLast module after every other desired resource,
+// except the ones that already depend on it, which would close a cycle.
+func addLastEdges(g *graph.Graph, desired map[resource.Address]*resource.Desired, m modules.Module, rl modules.RunsLast) {
+	owned := map[string]bool{}
+	for _, o := range m.Owns() {
+		owned[o] = true
+	}
+	for a, d := range desired {
+		if !owned[a.Module] || rl.Explicit(d) {
+			continue
+		}
+		above := map[resource.Address]bool{a: true}
+		queue := []resource.Address{a}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, ed := range g.Dependents(cur) {
+				if !above[ed.From] {
+					above[ed.From] = true
+					queue = append(queue, ed.From)
+				}
+			}
+		}
+		for b := range desired {
+			if !above[b] && !owned[b.Module] {
+				g.AddEdge(graph.Edge{From: a, To: b, Kind: graph.Order, Reason: ReasonRunsLast})
+			}
+		}
+	}
+}
+
 func addRequiresMap(g *graph.Graph, rt *modules.Runtime, desired map[resource.Address]*resource.Desired) error {
 	if rt.Spec == nil {
 		return nil

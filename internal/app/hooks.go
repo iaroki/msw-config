@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,7 @@ type Hooks struct {
 	StateCodec *StateCodec
 	secrets    *secretsImpl
 	redactor   *secrets.Redactor
+	hold       func() func()
 }
 
 // NewHooks builds the source resolver and secret handling from a resolved config; warnings go to warn.
@@ -77,6 +79,30 @@ func HooksFor(f Flags, warn io.Writer) (*Hooks, *config.Resolved, error) {
 	}
 	return h, r, nil
 }
+
+// PassResolver reads pass and passage secrets for a run; the progress line set up later is held through Hold.
+func (h *Hooks) PassResolver(ctx context.Context, r *config.Resolved, stderr io.Writer) *secrets.PassResolver {
+	c := r.Config
+	p := &secrets.PassResolver{
+		Ctx:    ctx,
+		Stderr: stderr,
+		Binary: func(name string) (string, error) {
+			b, err := c.ResolveBinary(name, os.Getenv)
+			return b.Path, err
+		},
+		Sensitive: h.redactor.Add,
+	}
+	p.Hold = func() func() {
+		if h.hold != nil {
+			return h.hold()
+		}
+		return func() {}
+	}
+	return p
+}
+
+// SetHold makes password store prompts hide the progress line.
+func (h *Hooks) SetHold(hold func() func()) { h.hold = hold }
 
 // Redact hides decrypted values and URL credentials.
 func (h *Hooks) Redact(s string) string {

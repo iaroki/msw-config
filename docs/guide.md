@@ -1,6 +1,6 @@
 # msw user guide
 
-msw configures a workstation from YAML, the way Terraform configures infrastructure. You describe the machine in a **spec**, msw compares it with the live system and its **state file**, shows a **plan**, and **applies** only what differs. It manages system packages (apt, dnf), Homebrew, Flatpak, package repositories, users and groups, dotfiles and system files, systemd services, GNOME dconf settings and basic system settings (hostname, timezone, locale).
+msw configures a workstation from YAML, the way Terraform configures infrastructure. You describe the machine in a **spec**, msw compares it with the live system and its **state file**, shows a **plan**, and **applies** only what differs. It manages system packages (apt, dnf), Homebrew, Flatpak, package repositories, users and groups, dotfiles and system files, single keys in files it does not own, release downloads, git clones, scripts, systemd services, GNOME dconf settings and basic system settings (hostname, timezone, locale). Every apply is recorded as a generation you can compare and roll back to.
 
 Contents:
 
@@ -12,12 +12,13 @@ Contents:
 6. [Plan and apply](#plan-and-apply)
 7. [Targeting and skipping](#targeting-and-skipping)
 8. [State](#state)
-9. [Secrets](#secrets)
-10. [Remote specs](#remote-specs)
-11. [Configuration](#configuration)
-12. [Formatting and linting](#formatting-and-linting)
-13. [Safety rails](#safety-rails)
-14. [Troubleshooting](#troubleshooting)
+9. [Generations and rollback](#generations-and-rollback)
+10. [Secrets](#secrets)
+11. [Remote specs](#remote-specs)
+12. [Configuration](#configuration)
+13. [Formatting and linting](#formatting-and-linting)
+14. [Safety rails](#safety-rails)
+15. [Troubleshooting](#troubleshooting)
 
 The module reference with addresses and removal behaviour is in [modules.md](modules.md).
 
@@ -445,6 +446,22 @@ files:
 - In those diffs a template's secrets and sensitive vars appear as `(sensitive:name)`, on both the live and the new side. A live value in a line of the same shape that no longer matches the secret shows as `(sensitive:name, changed)`; other live text is shown as is. SOPS sources and sensitive inline `content` only say `content differs (sensitive)`. `--show-sensitive` shows the real values.
 - `on_change` runs once after the file changes.
 
+**Adding files you already have.** `msw files add` copies live files into the repo and writes the entries for you:
+
+```bash
+msw files add ~/.zshrc ~/.config/alacritty         # files/zshrc, files/alacritty/
+msw files add /etc/keyd/default.conf                # files/etc/keyd/default.conf, system scope
+msw files add ~/.gitconfig --method template        # files/gitconfig.tmpl
+msw files add ~/.ssh/config --encrypt               # files/ssh/config.sops, encrypted before it lands in the repo
+msw files add ~/.config/nvim --to layers/dev.yaml --ignore "lazy-lock.json"
+```
+
+- The source path drops `~/`, a leading `.config/` and the leading dot; system files keep their full path under `files/`. `--as` picks another source path.
+- The entry goes into the root spec, or the local layer named by `--to`, with its comments kept. A system file records `mode`, `owner` and `group` when they are not the defaults; a file only root can read is read through sudo.
+- `--method symlink` replaces the live file with a link on the next apply; the original is kept as `<dest>.msw-orig`.
+- Paths that look secret (`.ssh/`, `.netrc`, `*token*` and similar) get a warning unless you pass `--encrypt`. A file that is not world-readable is written `0600` in the repo.
+- msw refuses remote specs, SOPS files as `--to`, dests that `files` or `edits` already manage, and existing sources unless `--force`. Afterwards `msw plan` shows adopt only.
+
 ### Services
 
 ```yaml
@@ -481,6 +498,165 @@ dconf:
 
 Groups look like `dconf dump`. YAML values become GVariant; installed GSettings schemas decide exact types and catch typos in key names. Schemas are found as GLib finds them: `GSETTINGS_SCHEMA_DIR`, then `XDG_DATA_HOME` and `XDG_DATA_DIRS`, plus GNOME Shell extension schema directories. A map with only `gvariant: "..."` passes a raw value, which must match the schema type. Plans and state show type annotations where the plain text would be ambiguous (`uint32 300`, `@as []`), and a live value of the wrong type is drift that msw rewrites. Needs a GNOME session bus; otherwise the module is skipped with a reason. Dropping a key restores the value it had before msw changed it.
 
+**Recording settings.** Finding the key behind a switch in GNOME Settings is tedious, so let msw watch:
+
+```bash
+msw record dconf                                   # change settings, then Ctrl-C; prints a layer
+msw record dconf /org/gnome/desktop -o layers/gnome.yaml --duration 5m
+msw record dconf --into layers/gnome.yaml          # merge into an existing file, keeping comments
+```
+
+msw dumps dconf before and after, so the result holds the final values, not every intermediate step. A key you reset to its default becomes a removal with `--into`, or a comment in new output. Window sizes, recent files, history and similar noise are left out; `--all` keeps them and `dconf.ignore` in the config adds patterns. `--into` refuses SOPS files. No spec is needed except for `--into`.
+
+**Importing settings.** `msw import` includes the dconf keys you changed from their schema defaults, with the same ignore list, next to the packages you installed:
+
+```bash
+msw import --modules dconf -o layers/gnome.yaml
+```
+
+Values become plain YAML where they round-trip exactly; anything else, such as variants or tuples, is written as `gvariant: "..."`.
+
+### Downloads
+
+Binaries, fonts and tarballs from GitHub releases or any HTTPS URL:
+
+```yaml
+downloads:
+  lazygit:
+    github: "jesseduffield/lazygit"
+    version: "v0.44.1"
+    asset: "lazygit_*_Linux_x86_64.tar.gz"
+    extract: "lazygit"
+    sha256: "0f6b...e1"
+  fira-code:
+    url: "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.2.1/FiraCode.zip"
+    extract: "*.ttf"
+    dest: "~/.local/share/fonts/FiraCode/"
+    on_change: "fc-cache -f"
+  nvim:
+    github: "neovim/neovim"
+    version: "v0.10.2"
+    asset: "nvim-linux-x86_64.tar.gz"
+    dest: "~/.local/opt/nvim/"
+    links:
+      "~/.local/bin/nvim": "bin/nvim"
+```
+
+- `github` or `url` (HTTPS only). `version` defaults to `latest`; a tag with or without the `v` prefix works.
+- `asset` is a glob that must match exactly one release asset. Without it, msw picks the asset for this OS and architecture and skips checksums, signatures, SBOMs and distro packages. When several assets fit, the error lists them.
+- `extract` is a glob of files to take from an archive (`.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, `.zip`, `.gz`). It defaults to a file named like the entry. A plain binary asset is installed as is.
+- `dest` defaults to `~/.local/bin/<name>`. A trailing `/` is directory mode: the whole archive is unpacked there with its single top directory stripped, and `links` add symlinks into it. A dest outside your home is written through sudo.
+- `mode` (quoted octal) sets the file mode; binaries default to `0755`.
+- **Checksums.** msw checks `sha256` from the spec, else GitHub's asset digest, else a checksums file in the release (`checksums.txt`, `SHA256SUMS`, `<asset>.sha256`). With none of those it installs with a notice and records the sha256 it saw; later downloads of the same URL must match it. `downloads.require_checksum: true` turns the notice into an error.
+- **Versions.** A pinned version converges on `apply`, up or down; a downgrade asks first, as for packages. A `latest` entry resolves once, when it is installed. After that, plans need no network, and `msw update downloads` (or `apply --update`) moves it to a newer release.
+- An existing file at a file-mode dest is moved to `<dest>.msw-orig` and restored when you drop the entry; an existing `<dest>.msw-orig` blocks the plan instead of being overwritten. A non-empty directory-mode dest blocks the plan unless `force: true`.
+- Changing `dest` moves the install: the old place is cleaned up and its original restored, and the new place gets the same take-over and non-empty checks.
+- Directory mode keeps the symlinks inside the archive (`bin/npm -> ../lib/...`); with `extract`, or in file mode, a symlink is installed as the file it points to.
+- Installed files that were deleted or changed are drift: `apply` reinstalls them. Dropping the entry removes the files, links and the directories msw created, and runs `on_change`.
+- Assets are cached in `~/.cache/msw/downloads` (`downloads.cache_dir`); `--offline` installs from the cache only. `MSW_GITHUB_TOKEN` or `GITHUB_TOKEN` raises GitHub's API rate limit.
+
+### Git repositories
+
+```yaml
+git:
+  ~/.tmux/plugins/tpm:
+    repo: "https://github.com/tmux-plugins/tpm"
+    ref: "v3.1.0"
+    depth: 1
+  ~/.oh-my-zsh: "https://github.com/ohmyzsh/ohmyzsh"
+  ~/src/dotfiles:
+    repo: "git@github.com:alice/dotfiles.git"
+    ref: "main"
+    submodules: true
+```
+
+- The key is the destination. The short form is `dest: "repo"`, which follows the default branch.
+- `ref` is a tag, a commit or a branch. A tag or commit is a pin: `apply` checks it out, and moves the clone back when HEAD drifts. A branch or the default branch is cloned once; `msw update git` fast-forwards it (`pull --ff-only`). Changing `ref` to another branch switches to it.
+- `depth` makes a shallow clone; it cannot be combined with a commit ref. `submodules: true` clones and updates submodules.
+- An existing clone with the same origin is adopted. A dest that is not a git repository, a clone of a different origin, and a clone with local changes all block the plan.
+- Dropping an entry deletes the clone only if msw created it and nothing would be lost: no modified, untracked or ignored files (an ignored `.env` counts), no stash, no linked worktrees, no commits missing from a remote. Otherwise msw forgets it and says why.
+- Switching to a branch never drops local commits: if the local branch has commits that are not on the remote, the apply fails and says so.
+- msw runs git as your user, never through sudo, with `GIT_TERMINAL_PROMPT=0`; private repos use your SSH agent or credential helper. A `git` package in the spec is installed first.
+
+### Partial file edits
+
+`edits` changes single keys, blocks or lines in files that something else owns, such as `/etc/dnf/dnf.conf` or VS Code's `settings.json`. Use `files` when msw should own the whole file.
+
+```yaml
+edits:
+  /etc/dnf/dnf.conf:
+    format: "ini"
+    set:
+      main:
+        max_parallel_downloads: 10
+        defaultyes: true
+  /etc/default/grub:
+    format: "kv"
+    set:
+      GRUB_TIMEOUT: "2"
+    unset:
+      - "GRUB_HIDDEN_TIMEOUT"
+    on_change: "update-grub"
+  ~/.config/Code/User/settings.json:
+    set:
+      editor.fontSize: 14
+      "[go]":
+        editor.formatOnSave: true
+  ~/.config/starship.toml:
+    set:
+      character:
+        success_symbol: "[>](bold green)"
+  ~/.bashrc:
+    blocks:
+      starship: |
+        eval "$(starship init bash)"
+    lines:
+      - "set -o vi"
+      - line: "export EDITOR=vim"
+        match: "^export EDITOR="
+```
+
+- **Formats.** `ini` (sections are maps, keys before the first section are top-level scalars), `kv` (flat `key=value`), `toml` (nested maps become tables), `json` (comments and trailing commas are kept; dotted keys are literal key names). `.ini`, `.toml`, `.json` and `.jsonc` set the format; any other file is `text`, which takes only `blocks` and `lines`.
+- **kv options.** `separator` (default `=`; `" "` for sshd-style files), `ignore_case`, `occurrence: "first"|"last"` (which duplicate counts, default `last`), and `insert_before` (a regexp; new keys go before the first matching line, for example `"^Match\\s"`). In sshd the first value wins and drop-ins in `sshd_config.d` are read first, so a whole-file drop-in through `files` is usually simpler.
+- `unset` removes keys; nested keys use `/` (`"section/key"`). In `kv` the entry is the literal key.
+- `blocks` are kept between `# BEGIN msw <name>` and `# END msw <name>` markers (`comment:` changes the `#`). `lines` makes sure a line is present; with `match` (a regexp), the first matching line is replaced instead.
+- Only the edited text changes: comments, order and spacing stay. A new key goes at the end of its section, or right after a commented-out default such as `#HandleLidSwitch=suspend`.
+- **Ownership.** msw records each value and what was there before. Dropping an entry restores the previous value, or removes a key, block or line that did not exist. A value you changed by hand since is left alone and forgotten.
+- The value an `unset`, a `match` line, or a key whose name looks secret (`password`, `token`, `auth`, `secret`, `api_key` and similar) replaces is kept in a `0600` file under `~/.local/state/msw/edits/`, not in state, and plans show it as `(sensitive)`. Other previous values stay readable in state.
+- A missing file is created (`0644`, or `0600` when it holds a secret); `mode: "0600"` enforces a mode. A dest outside your home is read and written through sudo, keeping its owner and mode. A user-scope symlink is followed and its target is edited; a system symlink blocks the plan.
+- **Secrets.** `${secret.name}` and sensitive vars work in `set` values, blocks and lines. State keeps only a keyed HMAC, plans show `(sensitive)`, and the value that was there before is kept in a `0600` file under `~/.local/state/msw/edits/` for the restore. A line with a secret needs `match:`, and keys cannot hold secrets, because both appear in the resource address. When a world-readable file gets a secret, msw suggests `mode: "0600"`.
+- Each key, block and line is its own resource: `edits:/etc/dnf/dnf.conf#/main/defaultyes`, `edits:~/.bashrc#block:starship`, `edits:~/.bashrc#match:^export EDITOR=`. Select a key with special characters with a glob: `'edits:~/x.json#/*go*'`.
+
+### Scripts
+
+Commands for what no module covers. Each script has guards, so it runs once and again only when needed:
+
+```yaml
+scripts:
+  fc-cache: "fc-cache -f"
+  rustup:
+    run: |
+      curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path
+    creates: "~/.cargo/bin/rustup"
+    undo: "~/.cargo/bin/rustup self uninstall -y"
+  tpm-plugins:
+    run_file: "scripts/tpm-install.sh"
+    watch:
+      - "files/tmux/tmux.conf"
+    unless: "test -d ~/.tmux/plugins/tmux-sensible"
+    env:
+      GITHUB_TOKEN: "${secret.github_token}"
+    requires:
+      - "git:~/.tmux/plugins/tpm"
+```
+
+- `run` (inline) or `run_file` (relative to the declaring file). `shell` defaults to `sh`; `dir` defaults to the directory of the root spec and must exist when set; `timeout` is in seconds; `sudo: true` runs it as root.
+- **Guards.** `creates` (a path) and `unless` (a command that exits 0 when the work is done) decide the first run: when a guard is already satisfied, msw adopts the script without running it. Later, a guard that stops holding (the file is gone, `unless` fails) re-runs the script as drift. `unless` runs during `plan`, so keep it read-only.
+- **Changes.** msw hashes the script, its shell, `env` and the content of `watch` files. A change re-runs the script even when a guard holds; `onchange: false` only records the new hash.
+- **Order.** Without `requires`, scripts run after everything else in the run. With `requires`, a script runs right after what it lists.
+- **Removal.** Dropping a script runs its `undo` command, when it has one, and forgets it otherwise.
+- `env` values may hold secrets: they reach the script through its environment, never its command line, and its output is masked. A script with secret `env` cannot use `sudo`. Output is streamed live and keeps your locale.
+
 ### Hooks and update settings
 
 ```yaml
@@ -507,6 +683,7 @@ msw check                       # exit 2 if the system drifted from the spec
 msw refresh                     # record live versions in state; changes nothing
 msw update                      # upgrade packages, keeping pins and holds
 msw update packages.system:git  # upgrade only these packages
+msw update downloads git        # newer releases for latest downloads, fast-forward branch clones
 msw apply --update              # upgrade first, then converge
 ```
 
@@ -532,6 +709,8 @@ msw apply plan.yaml
 Exit codes: 0 success, 1 error, 2 changes or drift (`check`, `plan --detailed-exitcode`), 3 blocked by a safety rail.
 
 **Privilege:** run msw as your user. It asks for sudo once, and only when the plan has system changes; adopting resources needs none. A few plan-time reads need root (dnf4 removal simulation, root-only files), and msw asks for sudo then. Running as root is refused unless `--allow-root`.
+
+**Generations:** each apply is recorded; `--generation N` on `plan`, `apply` and `check` uses the files generation N recorded. See [Generations and rollback](#generations-and-rollback).
 
 **Removing everything:** `msw destroy [selectors]` removes or forgets everything in state, per the removal policy, after a double confirmation: yes/no, then this machine's hostname. Auto mode needs both `-y` and `--confirm <hostname>`.
 
@@ -572,6 +751,31 @@ Writes are atomic, and the last 5 versions are kept in `~/.local/state/msw/backu
 
 **Encrypted state.** The state reveals installed software, paths and settings. With `state.encrypt: true` in `msw.yaml`, msw writes it as a SOPS file using the recipients of the `.sops.yaml` rule that matches the state file, so add one, for example `path_regex: "\\.state\\.yaml$"` with your `age:` recipients. Addresses stay readable so git diffs show which resources changed; every value is encrypted, and unchanged values keep their ciphertext so diffs stay small. `msw state encrypt|decrypt` converts the file now, `msw state rotate` re-encrypts everything with a new data key. Every command that reads state then needs your age key.
 
+## Generations and rollback
+
+Every `apply`, `destroy`, `bootstrap` and `rollback` that changes something, or fails part-way, records a generation: a copy of the spec, its layers, every local file source, `msw.yaml` and the state it produced. Generations live in `~/.local/state/msw/generations/`, outside the repo, and identical files are stored once. They do not depend on git, so uncommitted changes are recorded too.
+
+```bash
+msw generations                      # number, date, verb, +created ~changed -removed, git commit
+msw generations show 12              # what it changed and which files it recorded
+msw generations diff 11 12           # resources added, removed and changed, then file diffs
+msw generations diff 11              # resources: generation 11 against the current state
+msw generations export 11 /tmp/g11   # write its files into a directory
+msw plan --generation 11             # preview going back
+msw rollback                         # apply the generation before the latest
+msw rollback 11 -y
+msw generations prune --keep 10
+msw generations rm 3 4
+```
+
+- A rollback plans against the recorded files and applies them with the usual approval. Downloads that follow `latest` go back to the version recorded then, and branch clones to the commit recorded then (only when the clone has nothing to lose). It does not change the repo: the next `msw apply` converges to the current spec again. Edit the repo, or export the old files, to keep the old configuration.
+- Symlinked files point at the repo, not at the recorded copy, so their content follows the repo. Sources and layers given as absolute or `~/` paths are read from where they are now; only relative paths use the recorded copies.
+- Only a generation that applied the whole spec is a rollback target. One made with targets, `-x` skips or a partial approval is refused unless `--force`; msw names the nearest full one. A `destroy` generation is refused.
+- `--var` values are not recorded; give the same `--var` flags again. A generation that used a remote layer without a pinned commit cannot be restored.
+- `--generation` works when the current spec does not load, and with saved plans (`plan --generation N --out plan.yaml`).
+- With `state.encrypt: true` the generation manifests are encrypted like the state. SOPS files are recorded as ciphertext; other files hold what the repo holds.
+- The newest 30 are kept (`generations.keep`); `generations.enabled: false` turns recording off. `msw spec mv` moves the history with the state file.
+
 ## Secrets
 
 msw uses [SOPS](https://github.com/getsops/sops) with [age](https://github.com/FiloSottile/age) keys. Decryption runs inside msw, so `plan` and `apply` do not need the `sops` binary; the authoring commands (`msw secret ...`) call `sops`.
@@ -609,7 +813,7 @@ msw uses [SOPS](https://github.com/getsops/sops) with [age](https://github.com/F
          method: "template"
    ```
 
-Secrets may only end up in file content and repo `auth` fields. Anything that would put a secret on a command line (package names, hooks, dconf values) is a validation error. Files with secret content get mode `0600` by default, and plans, logs and `--output json` show `(sensitive)` instead of the value. File diffs (`files diff`, `plan --diff`) mask template secrets as `(sensitive:name)`. `--show-sensitive` reveals values in a plan or a diff.
+Secrets may only end up in file content, `edits` values, script `env` and repo `auth` fields. Anything that would put a secret on a command line (package names, hooks, dconf values) is a validation error. Files with secret content get mode `0600` by default, and plans, logs and `--output json` show `(sensitive)` instead of the value. File diffs (`files diff`, `plan --diff`) mask template secrets as `(sensitive:name)`. `--show-sensitive` reveals values in a plan or a diff.
 
 Which values count as sensitive: everything under `secrets:`, repo `auth` and file `content`. In a file whose `.sops.yaml` rule sets `encrypted_regex` or `encrypted_suffix`, every encrypted value is sensitive too. A whole-file encrypted layer can therefore carry package names that stay usable.
 
@@ -633,6 +837,26 @@ msw secret rotate                        # new data keys for every SOPS file in 
 msw decrypt <file|url> [-o out]          # print a decrypted file
 msw render --decrypt                     # merged spec with plaintext secrets; fails without a key
 ```
+
+**From pass or passage.** A secret can come from your password store instead of a SOPS file:
+
+```yaml
+secrets:
+  github_token:
+    pass: "dev/github/token"    # first line by default
+  smtp:
+    passage: "mail/smtp"
+    line: 2
+  aws_user:
+    pass: "aws/work"
+    field: "login"              # value of a "login: ..." line
+```
+
+- msw runs `pass show` or `passage show` once per entry and run, only for commands that need real values (`plan`, `apply`, `check`, `rollback`, `destroy`, `update`, `decrypt`, `render --decrypt`). `validate`, `graph`, `render`, `secret list` and `doctor` never call it, so they never prompt.
+- pinentry and age plugin prompts use your terminal. The output never goes to logs, and every value is redacted.
+- A missing entry is an error. When the store cannot decrypt (no key, cancelled pinentry), every resource that uses the secret is skipped under `--skip-sensitive`, or the plan fails; a placeholder never reaches a file or a command.
+- References are not secret, so they may sit in a plaintext layer. A layer and the spec replace an entry as a whole.
+- `MSW_BIN_PASS` / `binaries.pass` (and the `passage` equivalents) pick the binary.
 
 Key lookup follows SOPS: `SOPS_AGE_KEY_FILE`, `SOPS_AGE_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY_FILE`, then `~/.config/sops/age/keys.txt` (macOS: `~/Library/Application Support/sops/age/keys.txt`). `--identity <file>` or `secrets.sops_age_key_file` in the user config sets the file. On a new machine without the key, `--skip-sensitive` applies everything except resources that need decryption.
 
@@ -692,6 +916,13 @@ secrets:
 sources:
   allow:
     - "github.com/alice/*"
+generations:
+  keep: 30
+downloads:
+  cache_dir: "~/.cache/msw/downloads"
+dconf:
+  ignore:
+    - "/org/gnome/shell/extensions/dash-to-dock/*-position"
 ```
 
 Repo config (`msw.yaml`) example:
@@ -715,6 +946,8 @@ removal:
 packages:
   autoremove: true
   apt_cache_ttl: 3600  # 1h
+downloads:
+  require_checksum: true
 ```
 
 Commands:
@@ -758,6 +991,10 @@ With the schema in place, editors that use yaml-language-server complete and che
 - **File conflicts** never overwrite your edits silently (see [Files](#files)).
 - **Breaking removals.** Removing a package that a kept service or group still needs is blocked at plan time.
 - **Wrong machine.** A spec whose `match:` fails, or a state from another machine, stops the run.
+- **Git clones.** A clone with local changes, a different origin, or a dest that is not a repository blocks the plan. msw deletes a clone only if it created it and nothing would be lost.
+- **Downloads.** A non-empty directory-mode dest blocks the plan unless `force: true`; a file-mode dest is kept as `<dest>.msw-orig`. A checksum mismatch stops the install.
+- **Edits.** A value you changed by hand is never restored over your change; msw forgets it instead. A system symlink dest blocks the plan.
+- **Overlaps.** A dest in both `files` and `edits`, or one inside a git clone or a directory-mode download, is a validation error.
 
 ## Troubleshooting
 
@@ -769,3 +1006,5 @@ With the schema in place, editors that use yaml-language-server complete and che
 - "state belongs to another machine": the spec was applied elsewhere; give this machine its own spec.
 - "sudo: a password is required" in auto mode: run once interactively, or configure passwordless sudo for the automation user.
 - A blocked change (exit 3) explains the rail and the flag that overrides it.
+- An apply broke something: `msw generations diff <last-good>` shows what changed, `msw rollback <last-good>` goes back, and `msw generations export` recovers the old files.
+- `msw doctor` also checks `git`, `pass`/`passage` and `tar`/`xz`/`zstd` when the spec uses git clones, password-store secrets or downloads.

@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../msw.schema.json
+---
+kind: "layer"
+version: 1
+description: "Developer tools outside the package managers: release downloads, git clones and scripts"
+
+# Secrets can come from a password store instead of SOPS:
+# secrets:
+#   github_token:
+#     pass: "dev/github/token"
+
+downloads:
+  lazygit:
+    github: "jesseduffield/lazygit"
+    version: "v0.44.1"
+  fira-code:
+    url: "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.2.1/FiraCode.zip"
+    extract: "*.ttf"
+    dest: "~/.local/share/fonts/FiraCode/"
+    on_change: "fc-cache -f"
+
+git:
+  ~/.tmux/plugins/tpm:
+    repo: "https://github.com/tmux-plugins/tpm"
+    ref: "v3.1.0"
+    depth: 1
+
+files:
+  user:
+    ../files/tmux/tmux.conf: "~/.tmux.conf"
+
+scripts:
+  tpm-plugins:
+    run: "~/.tmux/plugins/tpm/bin/install_plugins"
+    watch:
+      - "../files/tmux/tmux.conf"
+    creates: "~/.tmux/plugins/tmux-sensible"
+    requires:
+      - "git:~/.tmux/plugins/tpm"
+      - "files:~/.tmux.conf"

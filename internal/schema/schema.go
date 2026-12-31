@@ -82,13 +82,53 @@ func mapper(t reflect.Type) *jsonschema.Schema {
 			"ignore", strList(), "requires", strList(), "when", whenSchema,
 		), Required: []string{"dest"}, AdditionalProperties: jsonschema.FalseSchema}
 		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
+	case reflect.TypeFor[spec.Secret]():
+		ref := &jsonschema.Schema{Type: "object", Description: "A secret read from a password store", Properties: props(
+			"pass", &jsonschema.Schema{Type: "string", Description: "pass entry; the first line by default"},
+			"passage", &jsonschema.Schema{Type: "string", Description: "passage entry; the first line by default"},
+			"line", &jsonschema.Schema{Type: "integer", Minimum: json.Number("1"), Description: "Line number to read instead of the first"},
+			"field", &jsonschema.Schema{Type: "string", Description: "Read the value of a \"field: value\" line"},
+		), AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), ref}}
+	case reflect.TypeFor[spec.Script]():
+		full := &jsonschema.Schema{Type: "object", Properties: props(
+			"run", &jsonschema.Schema{Type: "string", Description: "Script body"},
+			"run_file", &jsonschema.Schema{Type: "string", Description: "Script file, relative to the declaring file"},
+			"shell", &jsonschema.Schema{Type: "string", Description: "Interpreter; default sh"},
+			"creates", &jsonschema.Schema{Type: "string", Description: "Skip the run while this path exists"},
+			"unless", &jsonschema.Schema{Type: "string", Description: "Read-only check command; skip the run while it succeeds"},
+			"undo", &jsonschema.Schema{Type: "string", Description: "Command run when the entry is removed"},
+			"watch", &jsonschema.Schema{Type: "array", Items: str(), Description: "Files whose content changes re-run the script"},
+			"env", &jsonschema.Schema{Type: "object", AdditionalProperties: str()},
+			"sudo", &jsonschema.Schema{Type: "boolean"},
+			"onchange", &jsonschema.Schema{Type: "boolean", Description: "Re-run when the script or watched files change; default true"},
+			"dir", str(),
+			"timeout", &jsonschema.Schema{Type: "integer", Minimum: json.Number("0"), Description: "Seconds; 0 means no limit"},
+			"requires", strList(), "when", whenSchema,
+		), AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
+	case reflect.TypeFor[spec.GitRepo]():
+		full := &jsonschema.Schema{Type: "object", Properties: props(
+			"repo", str(),
+			"ref", &jsonschema.Schema{Type: "string", Description: "Tag or commit to pin, or a branch that msw update fast-forwards"},
+			"depth", &jsonschema.Schema{Type: "integer", Minimum: json.Number("0")},
+			"submodules", &jsonschema.Schema{Type: "boolean"},
+			"requires", strList(), "when", whenSchema,
+		), Required: []string{"repo"}, AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
+	case reflect.TypeFor[spec.EditLine]():
+		full := &jsonschema.Schema{Type: "object", Properties: props(
+			"line", str(), "match", &jsonschema.Schema{Type: "string", Description: "Regexp; the first matching line is replaced"},
+		), Required: []string{"line"}, AdditionalProperties: jsonschema.FalseSchema}
+		return &jsonschema.Schema{OneOf: []*jsonschema.Schema{str(), full}}
 	}
 	return nil
 }
 
 func whenField(t reflect.Type) []reflect.StructField {
 	switch t {
-	case reflect.TypeFor[spec.User](), reflect.TypeFor[spec.Service](), reflect.TypeFor[spec.AptRepo](), reflect.TypeFor[spec.DnfRepo](), reflect.TypeFor[spec.ReleaseRepo]():
+	case reflect.TypeFor[spec.User](), reflect.TypeFor[spec.Service](), reflect.TypeFor[spec.AptRepo](), reflect.TypeFor[spec.DnfRepo](), reflect.TypeFor[spec.ReleaseRepo](),
+		reflect.TypeFor[spec.Download](), reflect.TypeFor[spec.Edit]():
 		return []reflect.StructField{{Name: "When", Type: reflect.TypeFor[whenMarker](), Tag: `json:"when,omitempty"`}}
 	}
 	return nil

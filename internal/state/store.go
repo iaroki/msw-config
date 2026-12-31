@@ -139,6 +139,9 @@ func (s *Store) Load(specName string) (*State, error) {
 // WasEncrypted reports whether the loaded file was encrypted.
 func (s *Store) WasEncrypted() bool { return s.wasEnc }
 
+// Raw is the state file as last read or written, encrypted when the file is.
+func (s *Store) Raw() []byte { return s.raw }
+
 // Save writes the state atomically when it changed (or encryption mode changed),
 // keeping a rolling backup of the previous file. Serial and last_apply move only when resources changed.
 func (s *Store) Save(st *State, now time.Time) error {
@@ -212,6 +215,9 @@ func (s *Store) backup() error {
 	return nil
 }
 
+// Base names per-state-file data outside the repo: the file name plus a hash of its path.
+func Base(statePath string) string { return backupBase(statePath) }
+
 func backupBase(statePath string) string {
 	return strings.TrimSuffix(filepath.Base(statePath), ".yaml") + "." + pathKey(statePath)
 }
@@ -259,4 +265,24 @@ func WriteAtomic(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// DataDirs are the per-state directories under the state dir that modules and the generation history keep.
+var DataDirs = []string{"generations", "edits", "downloads"}
+
+// MoveDataDirs renames the DataDirs of the state file at from so they belong to the state file at to.
+func MoveDataDirs(stateDir, from, to string) error {
+	for _, sub := range DataDirs {
+		src, dst := filepath.Join(stateDir, sub, Base(from)), filepath.Join(stateDir, sub, Base(to))
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil {
+			return fmt.Errorf("%s already exists", dst)
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
 }

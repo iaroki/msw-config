@@ -22,6 +22,14 @@
     <key name="idle-delay" type="u">
       <default>300</default>
     </key>
+    <key name="greeting" type="s">
+      <default l10n="messages" context="greeting">
+        'Hello'
+      </default>
+    </key>
+    <key name="close" type="as">
+      <default>['&lt;Super&gt;q']</default>
+    </key>
     <child name="plugin" schema="org.example.plugin"/>
   </schema>
   <schema id="org.example.plugin">

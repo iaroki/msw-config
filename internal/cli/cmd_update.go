@@ -29,6 +29,7 @@ type importer interface {
 var managerModules = map[string]string{
 	"system": "packages.system", "apt": "packages.system", "dnf": "packages.system", "brew": "packages.brew", "flatpak": "packages.flatpak",
 	"packages.system": "packages.system", "packages.brew": "packages.brew", "packages.flatpak": "packages.flatpak",
+	"downloads": "downloads", "git": "git",
 }
 
 func newUpdateCmd(g *globals) *cobra.Command {
@@ -83,7 +84,7 @@ func runUpdate(cmd *cobra.Command, s *app.Session) error {
 		for _, m := range s.Spec.Update.Managers {
 			mod, ok := managerModules[m]
 			if !ok {
-				return fmt.Errorf("update.managers: unknown manager %q (system, brew, flatpak)", m)
+				return fmt.Errorf("update.managers: unknown manager %q (system, brew, flatpak, downloads, git)", m)
 			}
 			want[mod] = true
 		}
@@ -143,7 +144,13 @@ func runUpdate(cmd *cobra.Command, s *app.Session) error {
 			return err
 		}
 	}
-	release, err := s.AcquireFor(ctx, names)
+	priv := false
+	for _, u := range jobs {
+		if pu, ok := u.mod.(modules.PrivilegedUpgrader); ok && pu.UpgradeNeedsPrivilege(s.Runtime, u.names) {
+			priv = true
+		}
+	}
+	release, err := s.AcquireFor(ctx, names, priv)
 	if err != nil {
 		return err
 	}
@@ -255,9 +262,10 @@ func newImportCmd(g *globals) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "import",
-		Short: "Write the packages you installed on this machine as a layer (onboarding)",
-		Long:  "Lists what you installed yourself (not dependencies or base packages) for each package manager, as a layer to include from a spec. Then msw plan should show adopt only.",
-		Args:  cobra.NoArgs,
+		Short: "Write the packages you installed and the GNOME settings you changed as a layer (onboarding)",
+		Long: "Lists what you installed yourself (not dependencies or base packages) for each package manager, and the dconf keys you set " +
+			"(not window state, history or schema defaults), as a layer to include from a spec. Then msw plan should show adopt only.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if out != "" && !force {
 				if _, err := os.Lstat(out); err == nil {

@@ -18,6 +18,7 @@ import (
 	"msw/internal/config"
 	"msw/internal/engine"
 	"msw/internal/facts"
+	"msw/internal/generation"
 	"msw/internal/modules"
 	"msw/internal/modules/all"
 	"msw/internal/resource"
@@ -57,6 +58,8 @@ type Flags struct {
 	Color           string
 	// Pins replays remote source commits from a saved plan.
 	Pins map[string]string
+	// Generation plans against the inputs recorded by an earlier generation (rollback).
+	Generation int
 }
 
 // System is the machine a session works against; tests replace parts of it.
@@ -85,9 +88,11 @@ type Options struct {
 	Targets []string
 	// WithState locks and loads the state file.
 	WithState bool
-	In        io.Reader
-	Out       io.Writer
-	Err       io.Writer
+	// ResolveSecrets reads pass and passage secrets; without it they stay placeholders and never prompt.
+	ResolveSecrets bool
+	In             io.Reader
+	Out            io.Writer
+	Err            io.Writer
 }
 
 type Session struct {
@@ -115,6 +120,15 @@ type Session struct {
 	// Status is the progress line on a terminal; nil elsewhere or with output.progress off.
 	Status *ui.Status
 
+	// OrigSpecPath is the root spec in the repo while the spec is loaded from a generation export.
+	OrigSpecPath string
+	// Generation is the generation being restored; nil outside rollbacks.
+	Generation *generation.Manifest
+
+	genStore *generation.Store
+	genDir   string
+	// origName is the name: of the repo spec, which picks the state file during a rollback.
+	origName string
 	sys      System
 	errw     io.Writer
 	skipSels resource.Selectors
@@ -161,9 +175,15 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	}
 	s.SpecLoc = locs[0]
 	s.SpecPath = locs[0].Path
-	if s.SpecLoc.Root != "" {
+	switch {
+	case f.Generation > 0:
+		if err := s.openGeneration(userCfg, o.Err); err != nil {
+			return err
+		}
+		f = s.Flags
+	case s.SpecLoc.Root != "":
 		s.RepoConfig = filepath.Join(s.SpecLoc.Root, "msw.yaml")
-	} else {
+	default:
 		s.RepoConfig = config.FindRepoConfig(filepath.Dir(s.SpecPath))
 	}
 	var repoSrc *config.Source
@@ -179,7 +199,11 @@ func (s *Session) open(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	sp, err := spec.Load(ctx, s.SpecPath, spec.Options{Facts: s.Facts, Resolver: pinnedResolver{s.Hooks.Resolver, s.SpecLoc}, Decryptor: s.Hooks.Decryptor, Vars: vars})
+	lo := spec.Options{Facts: s.Facts, Resolver: pinnedResolver{s.Hooks.Resolver, s.SpecLoc}, Decryptor: s.Hooks.Decryptor, Vars: vars}
+	if o.ResolveSecrets && userCfg.Config.Secrets.Enabled {
+		lo.SecretResolver = s.Hooks.PassResolver(ctx, userCfg, o.Err)
+	}
+	sp, err := spec.Load(ctx, s.SpecPath, lo)
 	if err != nil {
 		return err
 	}
@@ -210,6 +234,7 @@ func (s *Session) open(ctx context.Context, o Options) error {
 		s.Status = ui.NewStatus(o.Err, c.Output.Color == "always" || c.Output.Color == "auto" && os.Getenv("NO_COLOR") == "")
 		s.errw = s.Status.Writer(o.Err)
 	}
+	s.Hooks.SetHold(s.Status.Hold)
 	s.setupLog()
 	if interactive(c, f, o.In, o.Out) {
 		s.Prompt = &ui.Prompter{Ctx: ctx, In: o.In, Out: o.Err, Hold: s.Status.Hold}
@@ -555,20 +580,27 @@ func (s *Session) SetTargets(args []string) error {
 
 // StatePath is the state file of the session's spec, whether or not state was opened.
 func (s *Session) StatePath() string {
-	if s.Flags.State != "" {
-		return config.ExpandPath(s.Flags.State)
+	specPath, name := s.SpecPath, s.Spec.Name
+	if s.OrigSpecPath != "" {
+		specPath, name = s.OrigSpecPath, s.origName
 	}
-	name := s.Spec.Name
+	return statePathFor(s.Flags, s.Config.Config, name, specPath, s.SpecLoc.Remote)
+}
+
+func statePathFor(f Flags, c config.Config, name, specPath string, remote *spec.RemoteInfo) string {
+	if f.State != "" {
+		return config.ExpandPath(f.State)
+	}
 	if name == "" {
-		name = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(s.SpecPath), ".yaml"), ".sops")
+		name = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(specPath), ".yaml"), ".sops")
 	}
-	if p, ok := s.Config.Config.StatePaths[name]; ok {
+	if p, ok := c.StatePaths[name]; ok {
 		return config.ExpandPath(p)
 	}
-	if s.SpecLoc.Remote != nil {
-		return remoteStatePath(*s.SpecLoc.Remote)
+	if remote != nil {
+		return remoteStatePath(*remote)
 	}
-	return state.PathFor(s.SpecPath)
+	return state.PathFor(specPath)
 }
 
 func stateDir() string { return config.StateDir(os.Getenv) }
@@ -606,7 +638,8 @@ func (s *Session) buildRuntime() {
 	c := s.Config.Config
 	run := s.sys.Runner
 	if run == nil {
-		run = &runner.Local{Method: c.Privilege.Method, IsRoot: s.Facts.Root, DryRun: s.Flags.DryRun, Privilege: s.privilege(), Stdout: s.errw, Stderr: s.errw}
+		stream := &runner.RedactWriter{W: s.errw, Redact: s.Hooks.Redact}
+		run = &runner.Local{Method: c.Privilege.Method, IsRoot: s.Facts.Root, DryRun: s.Flags.DryRun, Privilege: s.privilege(), Stdout: stream, Stderr: stream}
 	}
 	run = &runner.Logged{Runner: run, Method: c.Privilege.Method, Log: s.Log, Redact: s.Hooks.Redact}
 	rt := &modules.Runtime{
@@ -627,7 +660,9 @@ func (s *Session) buildRuntime() {
 			Diff:            s.Flags.Diff,
 			FailFast:        c.Apply.FailFast,
 			AllowRoot:       s.Flags.AllowRoot,
+			Offline:         s.Flags.Offline,
 		},
+		StateDir:    stateDir(),
 		Secrets:     s.Hooks.secrets,
 		HTTP:        &http.Client{Timeout: 2 * time.Minute},
 		Materialize: s.Hooks.Resolver.Materialize,
@@ -636,6 +671,14 @@ func (s *Session) buildRuntime() {
 			b, err := c.ResolveBinary(name, os.Getenv)
 			return b.Path, err
 		},
+	}
+	if s.Store != nil {
+		rt.StatePath = s.Store.Path
+	} else if s.Spec != nil {
+		rt.StatePath = s.StatePath()
+	}
+	if s.Generation != nil {
+		rt.Generation, rt.Origin = s.generationResources(), generation.Origin(s.Generation, s.genDir)
 	}
 	if s.Prompt != nil {
 		rt.Opts.Prompt = s.Prompt
@@ -680,7 +723,10 @@ func (s *Session) Plan(ctx context.Context) (*engine.Plan, error) {
 		return nil, s.Issues.Err()
 	}
 	s.Status.Task("checking style")
-	lintIssues := s.Lint(ctx)
+	var lintIssues spec.Issues
+	if s.Generation == nil {
+		lintIssues = s.Lint(ctx)
+	}
 	if lintIssues.HasErrors() {
 		return nil, fmt.Errorf("lint.enforce is error and the spec has style problems:\n%w", lintIssues.Err())
 	}
@@ -739,6 +785,9 @@ func (s *Session) header() []string {
 
 // Close releases the state lock and closes the log file.
 func (s *Session) Close() {
+	if s.genDir != "" {
+		_ = os.RemoveAll(s.genDir)
+	}
 	if s.priv != nil {
 		s.priv.Release()
 	}

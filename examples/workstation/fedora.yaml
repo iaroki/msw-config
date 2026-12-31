@@ -13,6 +13,7 @@ include:
   - "layers/brew-cli.yaml"
   - "layers/codecs.yaml"
   - "layers/flatpak-apps.yaml"
+  - "layers/dev-tools.yaml"
   - path: "layers/gnome.yaml"
     when:
       desktop: "gnome"
@@ -51,3 +52,11 @@ users:
 files:
   user:
     files/zsh/zshrc: "~/.zshrc"
+
+edits:
+  /etc/dnf/dnf.conf:
+    format: "ini"
+    set:
+      main:
+        max_parallel_downloads: 10
+        defaultyes: true

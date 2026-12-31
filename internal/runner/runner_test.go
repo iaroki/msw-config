@@ -257,3 +257,24 @@ func TestFake(t *testing.T) {
 		t.Fatalf("strict: %v", err)
 	}
 }
+
+func TestRedactWriter(t *testing.T) {
+	var b strings.Builder
+	w := &RedactWriter{W: &b, Redact: func(s string) string { return strings.ReplaceAll(s, "hunter2", "(sensitive)") }}
+	if n, err := w.Write([]byte("token=hunter2\n")); err != nil || n != 14 {
+		t.Fatal(n, err)
+	}
+	if got := b.String(); got != "token=(sensitive)\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestKeepLocale(t *testing.T) {
+	l := &Local{Method: "sudo"}
+	if got := strings.Join(l.argv(Cmd{Argv: []string{"x"}, Sudo: true, KeepLocale: true}), " "); got != "sudo -n env x" {
+		t.Fatalf("argv: %s", got)
+	}
+	if got := strings.Join(l.argv(Cmd{Argv: []string{"x"}, Sudo: true}), " "); got != "sudo -n env LC_ALL=C x" {
+		t.Fatalf("argv: %s", got)
+	}
+}

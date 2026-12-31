@@ -66,6 +66,9 @@ func TestSpecMvToHostname(t *testing.T) {
 	if out, code := e.run("plan", "--detailed-exitcode"); code != 0 || !strings.Contains(out, "No changes") {
 		t.Fatalf("plan after the rename: %d\n%s", code, out)
 	}
+	if out, code := e.run("generations"); code != 0 || !strings.Contains(out, "   1  ") {
+		t.Fatalf("generations must follow the rename: %d\n%s", code, out)
+	}
 	if out, code := e.run("spec", "mv", "newname", "newname"); code != 1 || !strings.Contains(out, "is already named newname") {
 		t.Fatalf("rename onto itself: %d\n%s", code, out)
 	}

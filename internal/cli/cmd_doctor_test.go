@@ -43,3 +43,20 @@ func TestDoctor(t *testing.T) {
 		t.Fatalf("doctor with a missing binary: %d\n%s", code, out)
 	}
 }
+
+func TestDoctorChecksNewTools(t *testing.T) {
+	e := newEnv(t)
+	isolateAge(t, e)
+	t.Setenv("MSW_BIN_PASSAGE", filepath.Join(e.dir, "missing-passage"))
+	t.Setenv("MSW_BIN_GIT", filepath.Join(e.dir, "missing-git"))
+	sp := e.spec("secrets:\n  token:\n    passage: \"dev/token\"\ngit:\n  ~/src/x: \"https://example.com/x\"\n")
+	out, code := e.run("doctor", "-s", sp)
+	if code == 0 {
+		t.Fatalf("doctor must fail:\n%s", out)
+	}
+	for _, want := range []string{"fail  passage: ", "(needed for secrets.token)", "fail  git: ", "(needed for git)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("doctor output lacks %q:\n%s", want, out)
+		}
+	}
+}

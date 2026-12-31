@@ -88,6 +88,8 @@ type Options struct {
 	// Vars from --var override spec and layer vars.
 	Vars map[string]string
 	Env  func(string) (string, bool)
+	// SecretResolver reads password store secrets; nil leaves them as UnresolvedSecret placeholders.
+	SecretResolver SecretResolver
 }
 
 type loader struct {

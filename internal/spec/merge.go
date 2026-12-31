@@ -24,13 +24,23 @@ var unionLists = [][]string{
 	{"hooks", "post_apply"},
 	{"settings", "skip"},
 	{"update", "managers"},
+	{"edits", "*", "lines"},
+	{"edits", "*", "unset"},
+}
+
+// replaceEntries are map entries a higher-precedence file replaces as a whole instead of merging.
+var replaceEntries = [][]string{
+	{"secrets", "*"},
+	{"scripts", "*"},
+	{"downloads", "*"},
+	{"git", "*"},
 }
 
 // pkgItemKeys tell a full-form item that lacks a name apart from a per-distro map.
 var pkgItemKeys = ytree.StructKeys(PkgItem{})
 
 // BlockKeys are the top-level keys a blocks entry may set besides when.
-var BlockKeys = []string{"vars", "secrets", "settings", "requires", "system", "repos", "packages", "users", "files", "services", "dconf", "update", "hooks"}
+var BlockKeys = []string{"vars", "secrets", "settings", "requires", "system", "repos", "packages", "users", "files", "services", "dconf", "scripts", "downloads", "git", "edits", "update", "hooks"}
 
 // finish interpolates every file before merging, so lists dedupe, files conflict and exclude match on resolved values.
 func (l *loader) finish(root *File) (*Spec, error) {
@@ -79,6 +89,8 @@ func (l *loader) finish(root *File) (*Spec, error) {
 	s.Loaded = l.order
 	s.Sources = sources
 	s.Warnings = warnings
+	s.secrets = in.store
+	s.UnknownPaths = unknownPaths(merged)
 	for _, name := range slices.Sorted(maps.Keys(in.plaintext)) {
 		if in.plaintext[name] {
 			s.PlaintextSecrets = append(s.PlaintextSecrets, name)
@@ -89,6 +101,15 @@ func (l *loader) finish(root *File) (*Spec, error) {
 			e.Src = sources[k]
 			scope[k] = e
 		}
+	}
+	for k, sc := range s.Scripts {
+		if sc.RunFile != "" {
+			sc.RunSrc = sources[sc.RunFile]
+		}
+		for _, w := range sc.Watch {
+			sc.WatchSrc = append(sc.WatchSrc, sources[w])
+		}
+		s.Scripts[k] = sc
 	}
 	return s, nil
 }
@@ -200,7 +221,7 @@ func filterTree(t *ytree.Node, f *File, c Cond, env func(string) (string, bool),
 			}
 		}
 	}
-	for _, sec := range [][]string{{"services"}, {"repos", "apt"}, {"repos", "dnf"}, {"repos", "release"}} {
+	for _, sec := range [][]string{{"services"}, {"repos", "apt"}, {"repos", "dnf"}, {"repos", "release"}, {"scripts"}, {"downloads"}, {"git"}, {"edits"}} {
 		if m := t.Lookup(sec...); m.IsMap() {
 			if err := filterMap(m, c); err != nil {
 				return err
@@ -221,6 +242,31 @@ func filterTree(t *ytree.Node, f *File, c Cond, env func(string) (string, bool),
 					return ytree.Errorf(e.KeyPos, "%v", err)
 				}
 				e.Key = loc.Display
+				sources[loc.Display] = loc
+			}
+		}
+	}
+	if sc := t.Get("scripts"); sc.IsMap() {
+		for _, e := range sc.Entries {
+			if !e.Value.IsMap() {
+				continue
+			}
+			var refs []*ytree.Node
+			if rf := e.Value.Get("run_file"); rf.IsString() {
+				refs = append(refs, rf)
+			}
+			if w := e.Value.Get("watch"); w.IsSeq() {
+				refs = append(refs, w.Items...)
+			}
+			for _, n := range refs {
+				if !n.IsString() {
+					continue
+				}
+				loc, err := resolveSource(f, n.Value, env)
+				if err != nil {
+					return ytree.Errorf(n.Pos, "%v", err)
+				}
+				n.Value = loc.Display
 				sources[loc.Display] = loc
 			}
 		}
@@ -372,6 +418,8 @@ func (m *merger) mergeMap(dst, src *ytree.Node, p []string) {
 			mergeUsers(cur.Value, e.Value)
 		case pathIs(cp, "files", "*") && cur.Value.IsMap() && e.Value.IsMap():
 			m.mergeFiles(cur.Value, e.Value)
+		case matchesAny(cp, replaceEntries):
+			cur.Value, cur.KeyPos = e.Value, e.KeyPos
 		case cur.Value.IsMap() && e.Value.IsMap():
 			m.mergeMap(cur.Value, e.Value, cp)
 		default:

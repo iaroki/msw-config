@@ -184,8 +184,10 @@ func planSpecMove(ctx context.Context, g *globals, from, to, host string) (*spec
 				if err := moveFile(ctx, stateGit, a, b); err != nil {
 					return err
 				}
-				_, err := state.MoveBackups(backups, a, b)
-				return err
+				if _, err := state.MoveBackups(backups, a, b); err != nil {
+					return err
+				}
+				return state.MoveDataDirs(config.StateDir(os.Getenv), a, b)
 			}
 			m.add("rename", "Renamed", oldState+" to "+filepath.Base(newState)+viaGit(stateGit),
 				func() error { return move(oldState, newState) },

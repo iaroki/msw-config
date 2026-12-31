@@ -80,9 +80,14 @@ type globals struct {
 	hooks *app.Hooks
 }
 
+// open loads the spec; with state it also reads pass and passage secrets, which plan, apply and their kin need.
 func (g *globals) open(cmd *cobra.Command, withState bool, targets ...string) (*app.Session, error) {
+	return g.openWith(cmd, withState, withState, targets...)
+}
+
+func (g *globals) openWith(cmd *cobra.Command, withState, resolveSecrets bool, targets ...string) (*app.Session, error) {
 	s, err := app.Open(cmd.Context(), app.Options{
-		Flags: g.f, System: g.sys, Targets: targets, WithState: withState,
+		Flags: g.f, System: g.sys, Targets: targets, WithState: withState, ResolveSecrets: resolveSecrets,
 		In: cmd.InOrStdin(), Out: cmd.OutOrStdout(), Err: cmd.ErrOrStderr(),
 	})
 	if err != nil {
@@ -180,6 +185,7 @@ Exit codes: 0 success, 1 error, 2 changes or drift, 3 blocked by a safety rail.`
 		newUpdateCmd(g),
 		newGraphCmd(g),
 		newImportCmd(g),
+		newRecordCmd(g),
 		newBootstrapCmd(g),
 		newStateCmd(g),
 		newConfigCmd(g),
@@ -191,6 +197,8 @@ Exit codes: 0 success, 1 error, 2 changes or drift, 3 blocked by a safety rail.`
 		newFmtCmd(g),
 		newDoctorCmd(g),
 		newDestroyCmd(g),
+		newGenerationsCmd(g),
+		newRollbackCmd(g),
 		newSchemaCmd(),
 		newVersionCmd(),
 	)

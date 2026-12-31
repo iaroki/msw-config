@@ -1,0 +1,21 @@
+# Vendor defaults, applied over the XML ones.
+[org.example.interface]
+clock-format='12h'
+idle-delay=uint32 600
+
+[org.example.interface:GNOME-Classic]
+clock-show-weekday=true
+
+[org.example.plugin]
+active=false
+
+[org.example.base]
+name='base'
+sources=[('xkb', 'de')]
+
+[org.example.derived]
+scale=2.0
+sources=[('xkb', 'us')]
+
+[org.example.notinstalled]
+key=1

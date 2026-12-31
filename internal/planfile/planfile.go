@@ -41,7 +41,9 @@ type File struct {
 	Vars          []string `json:"vars,omitempty"`
 	NoDeps        bool     `json:"no_deps,omitempty"`
 	SkipSensitive bool     `json:"skip_sensitive,omitempty"`
-	Changes       []Change `json:"changes"`
+	// Generation is the generation the plan restores; 0 for a plan of the current spec.
+	Generation int      `json:"generation,omitempty"`
+	Changes    []Change `json:"changes"`
 }
 
 // FromPlan records the pending changes of p and the state they were planned against.

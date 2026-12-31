@@ -3,8 +3,6 @@ package files
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,6 +14,7 @@ import (
 	"text/template"
 
 	"msw/internal/modules"
+	"msw/internal/modules/fsx"
 	"msw/internal/spec"
 	"msw/internal/ytree"
 )
@@ -36,6 +35,8 @@ type Data struct {
 
 	srcMode fs.FileMode
 	body    *body
+	// origin maps a source inside a generation export back to the repo, so links point at the real repo.
+	origin func(string) string
 }
 
 type body struct {
@@ -79,42 +80,18 @@ func (d *Data) group(rt *modules.Runtime) string {
 	if d.Entry.Group != "" {
 		return d.Entry.Group
 	}
-	if rt.Facts.OS == "darwin" {
-		return "wheel"
-	}
-	return "root"
+	return fsx.DefaultGroup(rt)
 }
 
 func (d *Data) linkTarget() string {
-	if abs, err := filepath.Abs(d.Source); err == nil {
-		return abs
+	p := d.Source
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
 	}
-	return d.Source
-}
-
-func fmtMode(m uint32) string { return fmt.Sprintf("%04o", m) }
-
-func sha(b []byte) string {
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
-
-func cleanDest(dest string) string {
-	if dest == "~" || strings.HasPrefix(dest, "~/") {
-		return "~" + path.Clean("/"+strings.TrimPrefix(dest, "~"))
+	if d.origin != nil {
+		return d.origin(p)
 	}
-	return path.Clean(dest)
-}
-
-func expandHome(rt *modules.Runtime, dest string) string {
-	if dest == "~" || strings.HasPrefix(dest, "~/") {
-		home := rt.Facts.Home
-		if home == "" {
-			home, _ = os.UserHomeDir()
-		}
-		return filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(dest, "~")))
-	}
-	return filepath.FromSlash(dest)
+	return p
 }
 
 func expand(rt *modules.Runtime, scope, key string, e spec.FileEntry) ([]*Data, error) {
@@ -122,7 +99,7 @@ func expand(rt *modules.Runtime, scope, key string, e spec.FileEntry) ([]*Data, 
 	if method == "" {
 		method = MethodCopy
 	}
-	base := &Data{Scope: scope, Key: key, Dest: cleanDest(e.Dest), Method: method, Entry: e, Remote: e.Src.Remote != nil}
+	base := &Data{Scope: scope, Key: key, Dest: fsx.CleanDest(e.Dest), Method: method, Entry: e, Remote: e.Src.Remote != nil, origin: rt.Origin}
 	if e.Content != "" {
 		return []*Data{base}, nil
 	}
@@ -142,7 +119,7 @@ func expand(rt *modules.Runtime, scope, key string, e spec.FileEntry) ([]*Data, 
 		}
 		base.Source, base.srcMode = src, st.Mode()
 		if strings.HasSuffix(e.Dest, "/") {
-			base.Dest = cleanDest(e.Dest + destName(rt, base, filepath.Base(src)))
+			base.Dest = fsx.CleanDest(e.Dest + destName(rt, base, filepath.Base(src)))
 		}
 		return []*Data{base}, nil
 	}
@@ -179,7 +156,7 @@ func expand(rt *modules.Runtime, scope, key string, e spec.FileEntry) ([]*Data, 
 		}
 		d := *base
 		d.Key, d.Source, d.srcMode = prefix+rel, p, info.Mode()
-		d.Dest = cleanDest(destDir + destName(rt, &d, rel))
+		d.Dest = fsx.CleanDest(destDir + destName(rt, &d, rel))
 		out = append(out, &d)
 		return nil
 	})
@@ -264,7 +241,7 @@ func (m *Mod) load(rt *modules.Runtime, d *Data) *body {
 				b.err = fmt.Errorf("%s is a SOPS file and cannot be symlinked; use method copy", d.Key)
 				return b
 			}
-			b.sourceSHA = sha(data)
+			b.sourceSHA = fsx.SHA(data)
 			if rt.Secrets == nil {
 				b.unknown = spec.ErrNoKey
 				return b
@@ -286,7 +263,7 @@ func (m *Mod) load(rt *modules.Runtime, d *Data) *body {
 	}
 	if d.Method == MethodTemplate {
 		if e.Content == "" && !sops {
-			b.sourceSHA = sha(raw)
+			b.sourceSHA = fsx.SHA(raw)
 		}
 		out, sensitive, err := render(rt, d.Key, raw)
 		if errors.Is(err, spec.ErrNoKey) {
@@ -315,18 +292,21 @@ func (m *Mod) load(rt *modules.Runtime, d *Data) *body {
 func render(rt *modules.Runtime, name string, src []byte) ([]byte, bool, error) {
 	sensitive := false
 	var noKey error
-	var vars, secrets map[string]string
+	var vars map[string]string
 	if rt.Spec != nil {
-		vars, secrets = rt.Spec.Vars, rt.Spec.Secrets
+		vars = rt.Spec.Vars
 	}
 	funcs := template.FuncMap{
 		"secret": func(n string) (string, error) {
 			sensitive = true
-			v, ok := secrets[n]
+			v, ok, err := secretValue(rt, n)
+			if err != nil {
+				return "", err
+			}
 			if !ok {
 				return "", fmt.Errorf("unknown secret %q", n)
 			}
-			if strings.HasPrefix(v, "ENC[") {
+			if spec.IsUnknownValue(v) {
 				noKey = fmt.Errorf("%w: secret %q is encrypted", spec.ErrNoKey, n)
 				return "", noKey
 			}
@@ -358,6 +338,20 @@ func render(rt *modules.Runtime, name string, src []byte) ([]byte, bool, error) 
 		}
 	}
 	return out, sensitive, nil
+}
+
+func secretValue(rt *modules.Runtime, name string) (string, bool, error) {
+	if rt.Spec == nil {
+		return "", false, nil
+	}
+	var v string
+	var ok bool
+	var err error
+	if rt.Hold != nil {
+		defer rt.Hold()()
+	}
+	v, ok, err = rt.Spec.SecretValue(name)
+	return v, ok, err
 }
 
 func envMap() map[string]string {

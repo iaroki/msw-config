@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"msw/internal/modules"
+	"msw/internal/modules/fsx"
 	"msw/internal/resource"
 )
 
@@ -29,7 +30,7 @@ func Diff(ctx context.Context, rt *modules.Runtime, dest string) (string, error)
 	if b.unknown != nil {
 		return "", fmt.Errorf("%s: cannot decrypt %s: %w", d.Dest, d.Key, b.unknown)
 	}
-	lf, err := m.inspect(ctx, rt, d.Path, d.Scope == ScopeSystem, true)
+	lf, err := m.fs.Inspect(ctx, rt, d.Path, d.Scope == ScopeSystem, true)
 	if err != nil {
 		return "", err
 	}
@@ -46,7 +47,7 @@ func Pull(ctx context.Context, rt *modules.Runtime, dest string) (string, error)
 	if err := pullable(rt, d); err != nil {
 		return "", err
 	}
-	lf, err := m.inspect(ctx, rt, d.Path, d.Scope == ScopeSystem, true)
+	lf, err := m.fs.Inspect(ctx, rt, d.Path, d.Scope == ScopeSystem, true)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +86,7 @@ func pull(d *Data, content []byte) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(d.Source, content, unixMode(fi.Mode()))
+	return fsx.WriteAtomic(d.Source, content, fsx.UnixMode(fi.Mode()))
 }
 
 func (m *Mod) find(rt *modules.Runtime, dest string) (*Data, error) {
@@ -93,10 +94,10 @@ func (m *Mod) find(rt *modules.Runtime, dest string) (*Data, error) {
 		return nil, err
 	}
 	id := strings.TrimPrefix(dest, Module+":")
-	if d := m.desired[addr(cleanDest(id))]; d != nil {
+	if d := m.desired[addr(fsx.CleanDest(id))]; d != nil {
 		return d, nil
 	}
-	p := expandHome(rt, id)
+	p := fsx.ExpandHome(rt, id)
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}

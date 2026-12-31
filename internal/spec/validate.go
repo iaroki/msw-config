@@ -73,7 +73,21 @@ var secretFields = [][]string{
 }
 
 // sensitiveAllowed lists the only fields that may hold sensitive values; they never reach argv.
-var sensitiveAllowed = append([][]string{{"vars", "*"}}, secretFields...)
+var sensitiveAllowed = append([][]string{
+	{"vars", "*"},
+	{"secrets", "*", "*"},
+	{"scripts", "*", "env", "*"},
+	{"edits", "*", "lines", "*"},
+	{"edits", "*", "lines", "*", "line"},
+	{"edits", "*", "blocks", "*"},
+}, secretFields...)
+
+// sensitivePrefixes are subtrees whose values may all be sensitive.
+var sensitivePrefixes = [][]string{{"edits", "*", "set"}}
+
+func underAny(p []string, prefixes [][]string) bool {
+	return slices.ContainsFunc(prefixes, func(pre []string) bool { return len(p) > len(pre) && pathIs(p[:len(pre)], pre...) })
+}
 
 var plaintextKeyRe = regexp.MustCompile(`(?i)(password|token|secret)`)
 
@@ -322,6 +336,7 @@ func Validate(s *Spec, f facts.Facts) Issues {
 		checkRequires(s.Requires[sel], pos, add)
 	}
 
+	validateExtensions(s, dests, add)
 	checkSensitive(s.Tree, add)
 	return is
 }
@@ -394,6 +409,9 @@ func checkRequires(reqs []string, pos ytree.Pos, add func(Level, ytree.Pos, stri
 	}
 }
 
+// CheckDconfValue reports whether v is a dconf value the spec accepts.
+func CheckDconfValue(v *ytree.Node) error { return checkDconfValue(v) }
+
 func checkDconfValue(v *ytree.Node) error {
 	switch {
 	case v.IsNull():
@@ -414,11 +432,11 @@ func checkDconfValue(v *ytree.Node) error {
 
 func checkSensitive(t *ytree.Node, add func(Level, ytree.Pos, string, ...any)) {
 	t.Walk(func(p []string, n *ytree.Node) bool {
-		if n.Sensitive && n.IsScalar() && !matchesAny(p, sensitiveAllowed) {
-			add(Error, n.Pos, "%s holds a sensitive value (from ${secret.*} or a value the SOPS file's encrypted_regex selects), which is only allowed in file content and repo auth: values on argv leak into ps and logs", ytree.JoinPath(p))
+		if n.Sensitive && n.IsScalar() && !matchesAny(p, sensitiveAllowed) && !underAny(p, sensitivePrefixes) {
+			add(Error, n.Pos, "%s holds a sensitive value (from ${secret.*} or a value the SOPS file's encrypted_regex selects), which is only allowed in file content, repo auth, script env and edits values: values on argv leak into ps and logs", ytree.JoinPath(p))
 		}
-		// files.<scope>.<source> keys are paths, not field names.
-		if len(p) > 0 && n.IsString() && !n.Sensitive && n.Value != "" && plaintextKeyRe.MatchString(p[len(p)-1]) && !pathIs(p, "files", "*", "*") {
+		// files.<scope>.<source> keys are paths, not field names; edits keys belong to the edited file.
+		if len(p) > 0 && n.IsString() && !n.Sensitive && n.Value != "" && plaintextKeyRe.MatchString(p[len(p)-1]) && !pathIs(p, "files", "*", "*") && !underAny(p, sensitivePrefixes) {
 			add(Warning, n.Pos, "%s looks like a secret but is plaintext; use ${secret.<name>} from a SOPS file", ytree.JoinPath(p))
 		}
 		return true

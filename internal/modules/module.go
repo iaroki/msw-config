@@ -25,10 +25,14 @@ const (
 	RankPackagesSystem
 	RankPackagesBrew
 	RankPackagesFlatpak
+	RankDownloads
+	RankGit
 	RankUsers
 	RankFiles
+	RankEdits
 	RankServices
 	RankDconf
+	RankScripts
 )
 
 type Module interface {
@@ -53,9 +57,27 @@ type Module interface {
 }
 
 // Upgrader is a package module that msw update upgrades.
+// An upgrader whose resources live in state records the new versions in rt.State itself.
 type Upgrader interface {
 	// Upgrade upgrades the named packages, or every package when names is empty; pinned and held packages stay.
 	Upgrade(ctx context.Context, rt *Runtime, names []string) error
+}
+
+// PrivilegedUpgrader reports whether an upgrade needs root.
+type PrivilegedUpgrader interface {
+	UpgradeNeedsPrivilege(rt *Runtime, names []string) bool
+}
+
+// RunsLast marks a module whose resources without explicit requires run after everything else in the run.
+type RunsLast interface {
+	RunsLast()
+	// Explicit reports whether a desired resource orders itself with requires.
+	Explicit(d *resource.Desired) bool
+}
+
+// PrivilegeChecker tells whether a desired or recorded resource of the module needs root.
+type PrivilegeChecker interface {
+	NeedsPrivilege(rt *Runtime, d *resource.Desired, st resource.Attrs) bool
 }
 
 // Injection asks another module for an implicit resource.
@@ -148,6 +170,7 @@ type Options struct {
 	Diff            bool
 	FailFast        bool
 	AllowRoot       bool
+	Offline         bool
 	Prompt          Prompter
 }
 
@@ -175,6 +198,14 @@ type Runtime struct {
 	Materialize func(ctx context.Context, loc spec.Loc) error
 	// Hold, when set, hides the progress line while a module talks to the user.
 	Hold func() (release func())
+	// StateDir holds msw's private per-machine data (backups, generations).
+	StateDir string
+	// StatePath is the state file of the spec being applied.
+	StatePath string
+	// Generation, during a rollback, holds the resources recorded by the generation being restored.
+	Generation map[resource.Address]resource.Attrs
+	// Origin maps a path inside a generation export back to where it was recorded; nil outside rollbacks.
+	Origin func(string) string
 
 	mu       sync.Mutex
 	shared   map[string]any
@@ -360,6 +391,19 @@ func AbsentReason(remove []string, id string) (reason string, byName bool) {
 // SortChanges orders changes by address.
 func SortChanges(cs []*resource.Change) {
 	sort.Slice(cs, func(i, j int) bool { return cs[i].Addr.String() < cs[j].Addr.String() })
+}
+
+// ParseRequires turns requires: entries into addresses.
+func ParseRequires(rs []string) ([]resource.Address, error) {
+	var out []resource.Address
+	for _, r := range rs {
+		a, err := resource.ParseAddress(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 // OK builds a successful result.

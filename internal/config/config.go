@@ -95,6 +95,11 @@ var keys = []keyDef{
 	{path: "apply.update", typ: tBool, scopes: scopeAll, def: false},
 	{path: "apply.allow_collateral", typ: tBool, scopes: ScopeUser, def: false},
 	{path: "apply.allow_downgrade", typ: tBool, scopes: ScopeUser, def: false},
+	{path: "generations.enabled", typ: tBool, scopes: ScopeUser, def: true},
+	{path: "generations.keep", typ: tInt, scopes: ScopeUser, def: 30},
+	{path: "downloads.cache_dir", typ: tString, scopes: ScopeUser, dirDef: func(getenv func(string) string) string { return filepath.Join(cacheHome(getenv), "downloads") }},
+	{path: "downloads.require_checksum", typ: tBool, scopes: scopeAll, def: false},
+	{path: "dconf.ignore", typ: tList, scopes: ScopeUser | ScopeRepo},
 }
 
 // Config is the effective configuration.
@@ -117,6 +122,23 @@ type Config struct {
 	Packages    Packages            `json:"packages"`
 	Brew        Brew                `json:"brew"`
 	Apply       Apply               `json:"apply"`
+	Generations Generations         `json:"generations"`
+	Downloads   Downloads           `json:"downloads"`
+	Dconf       Dconf               `json:"dconf"`
+}
+
+type Generations struct {
+	Enabled bool `json:"enabled"`
+	Keep    int  `json:"keep"`
+}
+
+type Downloads struct {
+	CacheDir        string `json:"cache_dir"`
+	RequireChecksum bool   `json:"require_checksum"`
+}
+
+type Dconf struct {
+	Ignore []string `json:"ignore,omitempty"`
 }
 
 // Machine maps a hostname to a spec in msw.yaml. The hostname is a value, not a key, so SOPS can encrypt it.

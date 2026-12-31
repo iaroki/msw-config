@@ -1474,10 +1474,18 @@ Each phase ends with a working binary and its acceptance check.
 
 - Integration matrix (Debian trixie and Fedora latest in podman; macOS by hand), docs, migration of your three machines, retirement of the workstation roles in `ansiblefiles`, `v1.0.0`.
 
+**Extensions** (done; design in [plan-extensions.md](plan-extensions.md))
+
+- `scripts:` escape hatch (`creates`, `unless`, hash triggers, `undo`)
+- `git:` repos module
+- `downloads:` from GitHub releases or URLs
+- `edits:` partial file management (ini, kv, toml, json, blocks, lines)
+- `msw files add`, `msw record dconf`, dconf in `msw import`
+- generations with history, diff and rollback
+- secrets from `pass` / `passage`
+
 **Later**
 
-- `scripts:` escape hatch (`creates`, `unless`, hash triggers)
-- `git:` repos module
 - macOS `defaults` module
 - GNOME sugar (`gnome.extensions.enabled`, custom keybindings)
 - `msw check` timer or launchd agent

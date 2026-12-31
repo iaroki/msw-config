@@ -82,6 +82,24 @@ func TestExampleWorkstation(t *testing.T) {
 	if !ok || e.Src.Path != filepath.Join(dir, "files/keyd/default.conf") {
 		t.Errorf("file source: %+v", e)
 	}
+	if s.Downloads["lazygit"].GitHub != "jesseduffield/lazygit" || s.Git["~/.tmux/plugins/tpm"].Ref != "v3.1.0" {
+		t.Errorf("dev-tools layer not merged: %+v %+v", s.Downloads, s.Git)
+	}
+	if sc := s.Scripts["tpm-plugins"]; len(sc.WatchSrc) != 1 || sc.WatchSrc[0].Path != filepath.Join(dir, "files/tmux/tmux.conf") {
+		t.Errorf("script watch source: %+v", sc.WatchSrc)
+	}
+	fedora := debianFacts
+	fedora.Distro, fedora.Version, fedora.Codename, fedora.SystemPM = "fedora", "42", "", "dnf5"
+	sf, err := load(t, dir, "fedora.yaml", fedora)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if is := Validate(sf, fedora); is.HasErrors() {
+		t.Fatal(is.Err())
+	}
+	if sf.Edits["/etc/dnf/dnf.conf"].Format != "ini" {
+		t.Errorf("fedora edits: %+v", sf.Edits)
+	}
 	// Without GNOME, the conditional include is skipped.
 	noGnome := debianFacts
 	noGnome.Desktop = ""

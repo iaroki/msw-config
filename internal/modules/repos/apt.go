@@ -58,6 +58,7 @@ func aptDesired(rt *modules.Runtime, name string, r spec.AptRepo) (*resource.Des
 	}
 	if r.Auth != nil {
 		d.Sensitive = true
+		d.Unknown = rt.Spec != nil && rt.Spec.HasUnknown("repos", "apt", name, "auth")
 		addSensitive(rt, r.Auth)
 	}
 	return d, nil

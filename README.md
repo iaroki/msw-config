@@ -1,6 +1,8 @@
 # msw
 
-Declarative workstation configuration in the style of Terraform: YAML specs composed from layers, a three-way plan (spec, state, live system), targeted apply, and a state file per machine.
+Declarative workstation configuration in the style of Terraform: YAML specs composed from layers, a three-way plan (spec, state, live system), targeted apply, a state file per machine, and a generation history with rollback.
+
+Modules: system settings, repos, system packages (apt, dnf), Homebrew, Flatpak, release downloads, git clones, users, files, partial file edits, services, GNOME dconf and scripts. Secrets come from SOPS, pass or passage.
 
 The design is in [docs/plan.md](docs/plan.md); module reference in [docs/modules.md](docs/modules.md).
 
@@ -37,12 +39,13 @@ Full user guide: [docs/guide.md](docs/guide.md).
 | `plan [selectors] [--out f]` | show changes; `--diff` adds file content diffs, `--detailed-exitcode` exits 2 when there are any |
 | `apply [selectors\|plan.yaml]` | converge; `-y` for auto mode, `--update` upgrades first |
 | `check`, `refresh` | drift check (exit 2), sync state with the live system |
-| `update` | upgrade packages, respecting pins and holds |
+| `update` | upgrade packages, respecting pins and holds; newer releases for `latest` downloads, fast-forward branch clones |
+| `generations list\|show\|diff\|export\|rm\|prune`, `rollback [n]` | history of applies; `--generation n` on `plan`, `apply`, `check` |
 | `graph [--dot]` | dependency graph |
 | `state list\|show\|rm\|mv\|import\|export\|encrypt\|decrypt\|rotate` | state file maintenance |
 | `validate`, `render [--explain]`, `fmt [--check]`, `schema` | authoring |
 | `decrypt`, `secret encrypt\|edit\|set\|rotate\|updatekeys\|list\|check` | SOPS secrets |
-| `files diff\|pull`, `spec list\|new\|edit\|tree\|mv`, `cache list\|clean` | helpers |
+| `files diff\|pull\|add`, `record dconf`, `spec list\|new\|edit\|tree\|mv`, `cache list\|clean` | helpers |
 | `config show\|get\|set\|path\|validate`, `doctor`, `facts` | settings and diagnostics |
 | `import`, `bootstrap`, `destroy`, `init`, `completion`, `version` | onboarding, teardown, misc |
 

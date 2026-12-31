@@ -75,12 +75,16 @@ func newPlanCmd(g *globals) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&out, "out", "", "save the plan to a file for msw apply <file>")
 	cmd.Flags().BoolVar(&detailed, "detailed-exitcode", false, "exit 2 when there are changes")
+	generationFlag(cmd, g)
 	return cmd
 }
 
 // savePlan writes the pending changes 0600; with state encryption on, it is encrypted for the state's recipients.
 func savePlan(cmd *cobra.Command, s *app.Session, p *engine.Plan, out string) error {
-	in := planfile.File{Spec: s.SpecLoc.Path, SpecHash: s.SpecHash(), Source: s.State.Source, Vars: planfile.VarNames(s.Flags.Vars), NoDeps: s.Flags.NoDeps, SkipSensitive: s.Flags.SkipSensitive}
+	in := planfile.File{Spec: s.SpecLoc.Path, SpecHash: s.SpecHash(), Source: s.State.Source, Vars: planfile.VarNames(s.Flags.Vars), NoDeps: s.Flags.NoDeps, SkipSensitive: s.Flags.SkipSensitive, Generation: s.Flags.Generation}
+	if s.OrigSpecPath != "" {
+		in.Spec = s.OrigSpecPath
+	}
 	if s.SpecLoc.Remote != nil {
 		in.Spec = s.Ref
 	}
@@ -138,7 +142,10 @@ A saved plan (msw plan --out) applies without asking, and only if the spec, stat
 				return err
 			}
 			defer s.Close()
-			if saved == nil && (update || s.Config.Config.Apply.Update) {
+			if err := rollbackTarget(s, false); err != nil {
+				return err
+			}
+			if saved == nil && (update || s.Config.Config.Apply.Update) && s.Generation == nil {
 				if err := runUpdate(cmd, s); err != nil {
 					return err
 				}
@@ -171,10 +178,15 @@ A saved plan (msw plan --out) applies without asking, and only if the spec, stat
 			if err != nil || !ok {
 				return err
 			}
-			return applyPlan(cmd, s, p, only, "Apply")
+			if err := applyPlan(cmd, s, p, only, "Apply"); err != nil {
+				return err
+			}
+			rollbackHint(cmd, s)
+			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&update, "update", false, "run msw update first (also apply.update in the config)")
+	generationFlag(cmd, g)
 	return cmd
 }
 
@@ -186,7 +198,7 @@ func (g *globals) savedPlan(cmd *cobra.Command, args []string) (*planfile.File, 
 	if kind, _ := yamlKind(args[0]); kind != spec.KindPlan {
 		return nil, nil
 	}
-	for _, name := range []string{"spec", "state", "skip", "no-deps", "skip-sensitive"} {
+	for _, name := range []string{"spec", "state", "skip", "no-deps", "skip-sensitive", "generation"} {
 		if cmd.Flags().Changed(name) {
 			return nil, fmt.Errorf("a saved plan records --%s; drop it", name)
 		}
@@ -211,7 +223,7 @@ func (g *globals) savedPlan(cmd *cobra.Command, args []string) (*planfile.File, 
 	if err := f.CheckVars(g.f.Vars); err != nil {
 		return nil, err
 	}
-	g.f.Spec, g.f.Skips, g.f.NoDeps, g.f.SkipSensitive = f.Spec, f.Skips, f.NoDeps, f.SkipSensitive
+	g.f.Spec, g.f.Skips, g.f.NoDeps, g.f.SkipSensitive, g.f.Generation = f.Spec, f.Skips, f.NoDeps, f.SkipSensitive, f.Generation
 	if f.State != "" {
 		g.f.State = f.State
 	}
@@ -339,8 +351,14 @@ func applyPlan(cmd *cobra.Command, s *app.Session, p *engine.Plan, only map[reso
 	}
 	start := time.Now()
 	s.Status.Begin()
+	inputs := s.GenerationInputs()
 	rep, err := s.Engine.Apply(ctx, p, store, progress(cmd, s), only)
 	s.Status.End()
+	if gm, gerr := s.RecordGeneration(inputs, verb, p, rep, only); gerr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: generation history: %v\n", gerr)
+	} else if gm != nil && s.Log != nil {
+		s.Log.Debug("recorded generation", "number", gm.Number)
+	}
 	took := ui.FormatDuration(time.Since(start))
 	if err != nil {
 		return err
@@ -391,7 +409,7 @@ func hostnameHint(cmd *cobra.Command, s *app.Session, rep *engine.Report) {
 }
 
 func newCheckCmd(g *globals) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "check [selectors]",
 		Short: "Drift check; exit 2 if anything differs",
 		Args:  selectorArgs,
@@ -414,6 +432,8 @@ func newCheckCmd(g *globals) *cobra.Command {
 			return nil
 		},
 	}
+	generationFlag(cmd, g)
+	return cmd
 }
 
 func newRefreshCmd(g *globals) *cobra.Command {
@@ -505,7 +525,7 @@ func newGraphCmd(g *globals) *cobra.Command {
 					fmt.Fprintf(w, "  %q;\n", n.String())
 				}
 				for _, e := range p.Graph.Edges() {
-					if in[e.From] && in[e.To] {
+					if in[e.From] && in[e.To] && e.Reason != engine.ReasonRunsLast {
 						style := ""
 						if e.Kind == graph.Order {
 							style = " [style=dashed]"
@@ -518,8 +538,19 @@ func newGraphCmd(g *globals) *cobra.Command {
 			}
 			for _, n := range nodes {
 				fmt.Fprintln(w, n.String())
-				deps := p.Graph.Deps(n)
+				var deps []graph.Edge
+				last := false
+				for _, e := range p.Graph.Deps(n) {
+					if e.Reason == engine.ReasonRunsLast {
+						last = true
+						continue
+					}
+					deps = append(deps, e)
+				}
 				sort.Slice(deps, func(i, j int) bool { return deps[i].To.String() < deps[j].To.String() })
+				if last {
+					deps = append(deps, graph.Edge{To: resource.Address{Module: "*", ID: "*"}, Reason: "runs after everything else"})
+				}
 				for i, e := range deps {
 					branch := "├─"
 					if i == len(deps)-1 {

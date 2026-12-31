@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"msw/internal/modules"
+	"msw/internal/modules/fsx"
 	"msw/internal/resource"
 	"msw/internal/spec"
 )
@@ -39,8 +40,7 @@ type Mod struct {
 	Out io.Writer
 
 	desired map[resource.Address]*Data
-	users   map[uint32]string
-	groups  map[uint32]string
+	fs      fsx.Inspector
 }
 
 func New() *Mod { return &Mod{} }
@@ -88,10 +88,10 @@ func (m *Mod) Desired(rt *modules.Runtime) (*modules.DesiredSet, error) {
 				reqs = append(reqs, a)
 			}
 			for _, d := range items {
-				d.Path = expandHome(rt, d.Dest)
+				d.Path = fsx.ExpandHome(rt, d.Dest)
 				attrs := resource.Attrs{"method": d.Method, "src": d.Key}
 				if d.Method != MethodSymlink && e.Mode != "" {
-					attrs["mode"] = fmtMode(d.mode())
+					attrs["mode"] = fsx.FmtMode(d.mode())
 				}
 				if d.Scope == ScopeSystem {
 					attrs["owner"], attrs["group"] = d.owner(), d.group(rt)
@@ -123,11 +123,11 @@ func (m *Mod) Observe(ctx context.Context, rt *modules.Runtime, q *modules.Query
 			system = isSystemState(st)
 			sensitive = st.Bool("sensitive")
 		}
-		lf, err := m.inspect(ctx, rt, expandHome(rt, a.ID), system, true)
+		lf, err := m.fs.Inspect(ctx, rt, fsx.ExpandHome(rt, a.ID), system, true)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", a.ID, err)
 		}
-		obs.Live[a] = lf.live(system, sensitive)
+		obs.Live[a] = liveOf(lf, system, sensitive)
 	}
 	return obs, nil
 }
@@ -162,7 +162,7 @@ func (m *Mod) Plan(ctx context.Context, rt *modules.Runtime, it *modules.PlanIte
 		return &resource.Change{Addr: it.Addr, Action: resource.Noop, Desired: it.Desired, Live: it.Live, State: it.State, Sensitive: true, Reason: reason, Detail: reason}, nil
 	}
 	if d.Method != MethodSymlink {
-		it.Desired.Attrs["mode"] = fmtMode(d.mode())
+		it.Desired.Attrs["mode"] = fsx.FmtMode(d.mode())
 	}
 	live := liveData(it.Live)
 	if live.Dir {
@@ -188,8 +188,8 @@ func (m *Mod) planFile(ctx context.Context, rt *modules.Runtime, it *modules.Pla
 		parts = append(parts, contentSummary(rt, b, live))
 	}
 	if regular && !modeEq {
-		diff = append(diff, resource.AttrDiff{Name: "mode", Old: fmtMode(live.Mode), New: fmtMode(mode)})
-		parts = append(parts, "mode "+fmtMode(live.Mode)+" -> "+fmtMode(mode))
+		diff = append(diff, resource.AttrDiff{Name: "mode", Old: fsx.FmtMode(live.Mode), New: fsx.FmtMode(mode)})
+		parts = append(parts, "mode "+fsx.FmtMode(live.Mode)+" -> "+fsx.FmtMode(mode))
 	}
 	if live.Exists && !ownerEq {
 		diff = append(diff, resource.AttrDiff{Name: "owner", Old: live.Owner + ":" + live.Group, New: owner + ":" + group})
@@ -221,7 +221,7 @@ func (m *Mod) planFile(ctx context.Context, rt *modules.Runtime, it *modules.Pla
 			switch {
 			case !it.InState:
 				detail += " (adopt)"
-			case !modeEq && st.String("mode") == fmtMode(mode),
+			case !modeEq && st.String("mode") == fsx.FmtMode(mode),
 				!ownerEq && st.String("owner") == owner && st.String("group") == group:
 				c.Drift = true
 			}
@@ -307,7 +307,7 @@ func changes(rt *modules.Runtime, st resource.Attrs, b *body, live *liveFile) (l
 		if want == "" {
 			return notFile, true
 		}
-		return notFile || sha(live.Content) != want, sha(b.data) != want
+		return notFile || fsx.SHA(live.Content) != want, fsx.SHA(b.data) != want
 	}
 	if want := st.String("hmac"); want != "" && rt.Secrets != nil {
 		if h, ok := rt.Secrets.HMAC(b.data); ok {
@@ -376,7 +376,7 @@ func (m *Mod) planRemoval(ctx context.Context, rt *modules.Runtime, it *modules.
 	live := liveData(it.Live)
 	system := isSystemState(st)
 	if bk := st.String("backup"); bk != "" {
-		ok, err := m.exists(ctx, rt, expandHome(rt, bk), system)
+		ok, err := m.exists(ctx, rt, fsx.ExpandHome(rt, bk), system)
 		if err != nil {
 			return nil, err
 		}
@@ -412,7 +412,7 @@ func (m *Mod) planRemoval(ctx context.Context, rt *modules.Runtime, it *modules.
 
 func editedSince(rt *modules.Runtime, st resource.Attrs, live *liveFile) bool {
 	if want := st.String("sha256"); want != "" {
-		return sha(live.Content) != want
+		return fsx.SHA(live.Content) != want
 	}
 	if want := st.String("hmac"); want != "" && rt.Secrets != nil {
 		if h, ok := rt.Secrets.HMAC(live.Content); ok {
@@ -503,7 +503,7 @@ func (m *Mod) record(rt *modules.Runtime, d *Data, b *body, prev resource.Attrs,
 			}
 		}
 	default:
-		st["sha256"] = sha(b.data)
+		st["sha256"] = fsx.SHA(b.data)
 	}
 	return st
 }
@@ -512,7 +512,7 @@ func (m *Mod) record(rt *modules.Runtime, d *Data, b *body, prev resource.Attrs,
 func tracked(rt *modules.Runtime, d *Data, sensitive bool, prev resource.Attrs, backup string) resource.Attrs {
 	st := resource.Attrs{"method": d.Method, "src": d.Key}
 	if d.Method != MethodSymlink {
-		st["mode"] = fmtMode(d.mode())
+		st["mode"] = fsx.FmtMode(d.mode())
 		if sensitive {
 			st["sensitive"] = true
 		}
@@ -533,7 +533,7 @@ func tracked(rt *modules.Runtime, d *Data, sensitive bool, prev resource.Attrs, 
 }
 
 func describe(rt *modules.Runtime, d *Data, b *body) string {
-	parts := []string{d.Method, fmtMode(d.mode())}
+	parts := []string{d.Method, fsx.FmtMode(d.mode())}
 	if d.Scope == ScopeSystem {
 		parts = append(parts, d.owner()+":"+d.group(rt))
 	}
@@ -549,9 +549,9 @@ func contentDiff(b *body, live *liveFile) resource.AttrDiff {
 	}
 	old := liveDesc(live)
 	if live.Exists && !live.Link {
-		old = "sha256:" + sha(live.Content)[:12]
+		old = "sha256:" + fsx.SHA(live.Content)[:12]
 	}
-	return resource.AttrDiff{Name: "content", Old: old, New: "sha256:" + sha(b.data)[:12]}
+	return resource.AttrDiff{Name: "content", Old: old, New: "sha256:" + fsx.SHA(b.data)[:12]}
 }
 
 func contentSummary(rt *modules.Runtime, b *body, live *liveFile) string {

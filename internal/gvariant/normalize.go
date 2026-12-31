@@ -274,22 +274,29 @@ func (p *parser) typedValue(t string) (string, string, error) {
 }
 
 func (p *parser) list(end byte, hint func(int) string) (items, types []string, err error) {
-	for !p.eat(end) {
-		if len(items) > 0 {
+	err = p.seq(end, func(i int) error {
+		v, t, err := p.value(hint(i))
+		items, types = append(items, v), append(types, t)
+		return err
+	})
+	return items, types, err
+}
+
+func (p *parser) seq(end byte, item func(int) error) error {
+	for i := 0; !p.eat(end); i++ {
+		if i > 0 {
 			if err := p.expect(','); err != nil {
-				return nil, nil, err
+				return err
 			}
 			if p.eat(end) {
 				break
 			}
 		}
-		v, t, err := p.value(hint(len(items)))
-		if err != nil {
-			return nil, nil, err
+		if err := item(i); err != nil {
+			return err
 		}
-		items, types = append(items, v), append(types, t)
 	}
-	return items, types, nil
+	return nil
 }
 
 // dict parses a dictionary {k: v, ...} or a single dict entry {k, v} after the opening brace.

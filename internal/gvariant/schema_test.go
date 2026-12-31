@@ -111,3 +111,76 @@ func TestLoadSchemasFirstDefinitionWins(t *testing.T) {
 		t.Fatalf("type %q; want the user dir's u", typ)
 	}
 }
+
+func TestSchemaDefaults(t *testing.T) {
+	s, err := LoadSchemas([]string{"testdata/system", "testdata/ext/demo@example.com/schemas"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		dir, key, want string
+		ok             bool
+	}{
+		{"/org/example/interface", "clock-show-weekday", "false", true},
+		{"/org/example/interface", "days", "[]", true},
+		{"/org/example/interface", "greeting", "'Hello'", true},
+		{"/org/example/interface", "close", "['<Super>q']", true},
+		{"/org/example/interface", "clock-format", "'12h'", true},
+		{"org/example/interface/", "idle-delay", "uint32 900", true},
+		{"/org/example/interface/plugin", "active", "false", true},
+		{"/org/example/derived", "name", "'derived'", true},
+		{"/org/example/derived", "scale", "2.0", true},
+		{"/org/example/derived", "sources", "[('xkb', 'de')]", true},
+		{"/org/gnome/shell/extensions/demo", "panel-size", "32", true},
+		{"/org/example/interface", "typo", "", false},
+		{"/org/example/keybinding", "binding", "", false},
+		{"/org/unknown", "x", "", false},
+	}
+	for _, c := range cases {
+		if got, ok := s.Default(c.dir, c.key); got != c.want || ok != c.ok {
+			t.Errorf("Default(%q, %q) = %q, %v; want %q, %v", c.dir, c.key, got, ok, c.want, c.ok)
+		}
+	}
+	var none *Schemas
+	if got, ok := none.Default("/org/example/interface", "days"); got != "" || ok {
+		t.Errorf("nil Schemas: Default = %q, %v", got, ok)
+	}
+}
+
+// Override files apply to the schemas compiled from their own dir, later files in name order winning,
+// and a file that does not parse is ignored as a whole.
+func TestSchemaOverridePrecedence(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, data string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xml := func(def string) string {
+		return `<schemalist><schema id="org.example.dup" path="/org/example/dup/">` +
+			`<key name="k" type="i"><default>` + def + `</default></key>` +
+			`<key name="j" type="i"><default>` + def + `</default></key>` +
+			`<key name="m" type="i"><default>` + def + `</default></key>` +
+			`<key name="e" type="i"><default>` + def + `</default></key></schema></schemalist>`
+	}
+	write("user/dup.gschema.xml", xml("1"))
+	write("user/50_a.gschema.override", "[org.example.dup]\nk=10\nj=20\n")
+	write("user/90_b.gschema.override", "[org.example.dup]\nk=30\nk=31\ne=\n")
+	write("user/99_bad.gschema.override", "m=99\n")
+	write("system/dup.gschema.xml", xml("100"))
+	write("system/00.gschema.override", "[org.example.dup]\nm=999\n")
+	write("vendor/00.gschema.override", "[org.example.dup]\nm=777\n")
+	s, err := LoadSchemas([]string{filepath.Join(root, "user"), filepath.Join(root, "system"), filepath.Join(root, "vendor")})
+	if err == nil || !strings.Contains(err.Error(), "99_bad.gschema.override") {
+		t.Fatalf("want error naming 99_bad.gschema.override, got %v", err)
+	}
+	for key, want := range map[string]string{"k": "31", "j": "20", "m": "1", "e": "1"} {
+		if got, ok := s.Default("/org/example/dup", key); got != want || !ok {
+			t.Errorf("Default(%q) = %q, %v; want %q", key, got, ok, want)
+		}
+	}
+}

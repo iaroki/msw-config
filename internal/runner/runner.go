@@ -28,6 +28,8 @@ type Cmd struct {
 	// Stream sends output to the terminal (interactive installers).
 	Stream  bool
 	Timeout time.Duration
+	// KeepLocale leaves the user's locale alone instead of forcing LC_ALL=C (user scripts).
+	KeepLocale bool
 }
 
 // String shows the command as typed, with a sudo prefix when it runs privileged.
@@ -119,7 +121,11 @@ func (l *Local) argv(c Cmd) []string {
 	if !l.privileged(c) {
 		return c.Argv
 	}
-	argv := append([]string{tool(l.Method), "-n", "env", localeEnv}, c.Env...)
+	argv := []string{tool(l.Method), "-n", "env"}
+	if !c.KeepLocale {
+		argv = append(argv, localeEnv)
+	}
+	argv = append(argv, c.Env...)
 	return append(argv, c.Argv...)
 }
 
@@ -147,7 +153,10 @@ func (l *Local) Run(ctx context.Context, c Cmd) (Output, error) {
 	cmd.WaitDelay = waitDelay
 	cmd.Env = os.Environ()
 	if !l.privileged(c) {
-		cmd.Env = append(append(cmd.Env, c.Env...), localeEnv)
+		cmd.Env = append(cmd.Env, c.Env...)
+		if !c.KeepLocale {
+			cmd.Env = append(cmd.Env, localeEnv)
+		}
 	}
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)

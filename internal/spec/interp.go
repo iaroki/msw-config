@@ -19,6 +19,7 @@ type interp struct {
 	plaintext map[string]bool
 	facts     facts.Facts
 	env       func(string) (string, bool)
+	store     *secretStore
 	// done marks vars that are already expanded, so "$${" escapes are not expanded twice.
 	done map[string]bool
 }
@@ -26,7 +27,7 @@ type interp struct {
 // newInterp collects vars and secrets from file trees in precedence order (later wins), then --var,
 // and expands every var so a cycle or an unknown reference is reported even when nothing uses it.
 func newInterp(trees []*ytree.Node, opts Options) (*interp, error) {
-	in := &interp{vars: map[string]*ytree.Node{}, secrets: map[string]*ytree.Node{}, plaintext: map[string]bool{}, facts: opts.Facts, env: opts.Env, done: map[string]bool{}}
+	in := &interp{vars: map[string]*ytree.Node{}, secrets: map[string]*ytree.Node{}, plaintext: map[string]bool{}, facts: opts.Facts, env: opts.Env, done: map[string]bool{}, store: newSecretStore(opts.SecretResolver)}
 	for _, t := range trees {
 		if v := t.Get("vars"); v.IsMap() {
 			for _, e := range v.Entries {
@@ -35,11 +36,19 @@ func newInterp(trees []*ytree.Node, opts Options) (*interp, error) {
 		}
 		if s := t.Get("secrets"); s.IsMap() {
 			for _, e := range s.Entries {
-				if !e.Value.IsScalar() {
-					return nil, ytree.Errorf(e.Value.Pos, "secrets.%s: expected a string", e.Key)
+				switch {
+				case e.Value.IsMap():
+					if err := in.store.add(e.Key, e.Value); err != nil {
+						return nil, err
+					}
+					in.plaintext[e.Key] = false
+				case e.Value.IsScalar():
+					delete(in.store.refs, e.Key)
+					in.plaintext[e.Key] = !e.Value.Sensitive
+					e.Value.Sensitive = true
+				default:
+					return nil, ytree.Errorf(e.Value.Pos, "secrets.%s: expected a string or a map with pass or passage", e.Key)
 				}
-				in.plaintext[e.Key] = !e.Value.Sensitive
-				e.Value.Sensitive = true
 				in.secrets[e.Key] = e.Value
 			}
 		}
@@ -142,6 +151,13 @@ func (in *interp) lookup(ref string, pos ytree.Pos, stack []string) (string, boo
 		n, ok := in.secrets[name]
 		if !ok {
 			return "", false, ytree.Errorf(pos, "unknown secret ${%s}; define it in a secrets: map", ref)
+		}
+		if n.IsMap() {
+			v, err := in.store.value(name)
+			if err != nil {
+				return "", false, ytree.Errorf(pos, "%v", err)
+			}
+			return v, true, nil
 		}
 		return n.Value, true, nil
 	}

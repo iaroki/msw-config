@@ -25,20 +25,24 @@ type Spec struct {
 	Match       *ytree.Node         `json:"match,omitempty"`
 	Include     []*ytree.Node       `json:"include,omitempty"`
 	Vars        map[string]string   `json:"vars,omitempty"`
-	Secrets     map[string]string   `json:"secrets,omitempty"`
+	Secrets     map[string]Secret   `json:"secrets,omitempty"`
 	Settings    *ytree.Node         `json:"settings,omitempty"`
 	Requires    map[string][]string `json:"requires,omitempty"`
 	When        *ytree.Node         `json:"when,omitempty"`
 
-	System   *System                           `json:"system,omitempty"`
-	Repos    Repos                             `json:"repos,omitzero"`
-	Packages Packages                          `json:"packages,omitzero"`
-	Users    []User                            `json:"users,omitempty"`
-	Files    Files                             `json:"files,omitzero"`
-	Services map[string]Service                `json:"services,omitempty"`
-	Dconf    map[string]map[string]*ytree.Node `json:"dconf,omitempty"`
-	Update   *Update                           `json:"update,omitempty"`
-	Hooks    Hooks                             `json:"hooks,omitzero"`
+	System    *System                           `json:"system,omitempty"`
+	Repos     Repos                             `json:"repos,omitzero"`
+	Packages  Packages                          `json:"packages,omitzero"`
+	Users     []User                            `json:"users,omitempty"`
+	Files     Files                             `json:"files,omitzero"`
+	Services  map[string]Service                `json:"services,omitempty"`
+	Dconf     map[string]map[string]*ytree.Node `json:"dconf,omitempty"`
+	Scripts   map[string]Script                 `json:"scripts,omitempty"`
+	Downloads map[string]Download               `json:"downloads,omitempty"`
+	Git       map[string]GitRepo                `json:"git,omitempty"`
+	Edits     map[string]Edit                   `json:"edits,omitempty"`
+	Update    *Update                           `json:"update,omitempty"`
+	Hooks     Hooks                             `json:"hooks,omitzero"`
 
 	// Loaded data, not part of the YAML.
 	Tree   *ytree.Node `json:"-"`
@@ -50,6 +54,10 @@ type Spec struct {
 	Warnings []string       `json:"-"`
 	// PlaintextSecrets names the secrets: entries that were not SOPS-encrypted in their file.
 	PlaintextSecrets []string `json:"-"`
+	// UnknownPaths are the tree paths of sensitive values that could not be decrypted or resolved.
+	UnknownPaths [][]string `json:"-"`
+
+	secrets *secretStore
 }
 
 type System struct {
@@ -310,4 +318,213 @@ type Update struct {
 type Hooks struct {
 	PreApply  []string `json:"pre_apply,omitempty"`
 	PostApply []string `json:"post_apply,omitempty"`
+}
+
+// Secret is a secrets entry: a value, plain or SOPS-encrypted, or a reference to a pass or passage entry.
+type Secret struct {
+	Value   string    `json:"-"`
+	Pass    string    `json:"pass,omitempty"`
+	Passage string    `json:"passage,omitempty"`
+	Line    int       `json:"line,omitempty"`
+	Field   string    `json:"field,omitempty"`
+	Pos     ytree.Pos `json:"-" ytree:"pos"`
+}
+
+// IsRef reports whether the secret comes from a password store.
+func (s Secret) IsRef() bool { return s.Pass != "" || s.Passage != "" }
+
+// Backend names the password store of a reference: pass or passage.
+func (s Secret) Backend() string {
+	if s.Passage != "" {
+		return "passage"
+	}
+	return "pass"
+}
+
+// Path is the password store entry of a reference.
+func (s Secret) Path() string {
+	if s.Passage != "" {
+		return s.Passage
+	}
+	return s.Pass
+}
+
+func (s *Secret) UnmarshalYTree(n *ytree.Node) error {
+	if n.IsScalar() {
+		*s = Secret{Value: n.Value, Pos: n.Pos}
+		return nil
+	}
+	type plain Secret
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*s = Secret(v)
+	return nil
+}
+
+// Script is a scripts item: a command run once and again when it or its watched files change.
+type Script struct {
+	Run      string            `json:"run,omitempty"`
+	RunFile  string            `json:"run_file,omitempty"`
+	Shell    string            `json:"shell,omitempty"`
+	Creates  string            `json:"creates,omitempty"`
+	Unless   string            `json:"unless,omitempty"`
+	Undo     string            `json:"undo,omitempty"`
+	Watch    []string          `json:"watch,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Sudo     bool              `json:"sudo,omitempty"`
+	OnChange *bool             `json:"onchange,omitempty"`
+	Dir      string            `json:"dir,omitempty"`
+	Timeout  int               `json:"timeout,omitempty"`
+	Requires []string          `json:"requires,omitempty"`
+	Pos      ytree.Pos         `json:"-" ytree:"pos"`
+
+	// RunSrc and WatchSrc are the resolved locations of run_file and watch, filled by the loader.
+	RunSrc   Loc   `json:"-"`
+	WatchSrc []Loc `json:"-"`
+	// SensitiveEnv names the env entries that interpolate a secret or a sensitive var.
+	SensitiveEnv []string `json:"-"`
+}
+
+func (s *Script) UnmarshalYTree(n *ytree.Node) error {
+	if n.IsScalar() {
+		*s = Script{Run: n.Value, Pos: n.Pos}
+		return nil
+	}
+	type plain Script
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*s = Script(v)
+	if env := n.Get("env"); env.IsMap() {
+		for _, e := range env.Entries {
+			if e.Value.AnySensitive() {
+				s.SensitiveEnv = append(s.SensitiveEnv, e.Key)
+			}
+		}
+	}
+	return nil
+}
+
+// Download is a downloads item: a release asset or a URL installed as a file or a directory tree.
+type Download struct {
+	GitHub   string            `json:"github,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Version  string            `json:"version,omitempty"`
+	Asset    string            `json:"asset,omitempty"`
+	Extract  string            `json:"extract,omitempty"`
+	Dest     string            `json:"dest,omitempty"`
+	Mode     string            `json:"mode,omitempty"`
+	Sha256   string            `json:"sha256,omitempty"`
+	Links    map[string]string `json:"links,omitempty"`
+	Force    bool              `json:"force,omitempty"`
+	OnChange string            `json:"on_change,omitempty"`
+	Requires []string          `json:"requires,omitempty"`
+	Pos      ytree.Pos         `json:"-" ytree:"pos"`
+}
+
+func (d *Download) UnmarshalYTree(n *ytree.Node) error {
+	type plain Download
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*d = Download(v)
+	if m := n.Get("mode"); m != nil && (!m.IsString() || m.Octal) {
+		return ytree.Errorf(m.Pos, "mode must be a quoted string, for example mode: \"0755\"")
+	}
+	return nil
+}
+
+// GitRepo is a git item; the map key is the clone destination.
+type GitRepo struct {
+	Repo       string    `json:"repo"`
+	Ref        string    `json:"ref,omitempty"`
+	Depth      int       `json:"depth,omitempty"`
+	Submodules bool      `json:"submodules,omitempty"`
+	Requires   []string  `json:"requires,omitempty"`
+	Pos        ytree.Pos `json:"-" ytree:"pos"`
+}
+
+func (g *GitRepo) UnmarshalYTree(n *ytree.Node) error {
+	if n.IsScalar() {
+		*g = GitRepo{Repo: n.Value, Pos: n.Pos}
+		return nil
+	}
+	type plain GitRepo
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*g = GitRepo(v)
+	return nil
+}
+
+// Edit changes parts of a file msw does not own; the map key is the file.
+type Edit struct {
+	Format       string            `json:"format,omitempty" jsonschema:"enum=ini,enum=kv,enum=toml,enum=json,enum=text"`
+	Separator    string            `json:"separator,omitempty"`
+	IgnoreCase   bool              `json:"ignore_case,omitempty"`
+	Occurrence   string            `json:"occurrence,omitempty" jsonschema:"enum=first,enum=last"`
+	InsertBefore string            `json:"insert_before,omitempty"`
+	Comment      string            `json:"comment,omitempty"`
+	Mode         string            `json:"mode,omitempty"`
+	Set          *ytree.Node       `json:"set,omitempty"`
+	Unset        []string          `json:"unset,omitempty"`
+	Blocks       map[string]string `json:"blocks,omitempty"`
+	Lines        []EditLine        `json:"lines,omitempty"`
+	OnChange     string            `json:"on_change,omitempty"`
+	Requires     []string          `json:"requires,omitempty"`
+	Pos          ytree.Pos         `json:"-" ytree:"pos"`
+
+	// Node is the merged entry, kept for the sensitive flags of its values.
+	Node *ytree.Node `json:"-"`
+}
+
+func (e *Edit) UnmarshalYTree(n *ytree.Node) error {
+	type plain Edit
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*e = Edit(v)
+	e.Node = n
+	if m := n.Get("mode"); m != nil && (!m.IsString() || m.Octal) {
+		return ytree.Errorf(m.Pos, "mode must be a quoted string, for example mode: \"0600\"")
+	}
+	return nil
+}
+
+// EditLine is a line an edit ensures; with Match it replaces the first matching line.
+type EditLine struct {
+	Line  string    `json:"line"`
+	Match string    `json:"match,omitempty"`
+	Pos   ytree.Pos `json:"-" ytree:"pos"`
+	// Sensitive is set when the line interpolates a secret or a sensitive var.
+	Sensitive bool `json:"-"`
+}
+
+func (l *EditLine) UnmarshalYTree(n *ytree.Node) error {
+	if n.IsScalar() {
+		*l = EditLine{Line: n.Value, Pos: n.Pos, Sensitive: n.Sensitive}
+		return nil
+	}
+	type plain EditLine
+	var v plain
+	if err := ytree.Decode(n, &v); err != nil {
+		return err
+	}
+	*l = EditLine(v)
+	l.Sensitive = n.Get("line").AnySensitive()
+	return nil
+}
+
+func (l EditLine) MarshalYTree() *ytree.Node {
+	if l.Match == "" {
+		return ytree.NewString(l.Line)
+	}
+	type plain EditLine
+	return ytree.FromValue(plain(l))
 }

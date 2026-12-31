@@ -22,7 +22,7 @@ func newStateCmd(g *globals) *cobra.Command {
 		Short: "Print the state as plaintext YAML, or copy the state file with --to",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := g.open(cmd, true)
+			s, err := g.openWith(cmd, true, false)
 			if err != nil {
 				return err
 			}
@@ -50,7 +50,7 @@ func newStateCmd(g *globals) *cobra.Command {
 			Use:   "list [selectors]",
 			Short: "Addresses in state",
 			RunE: func(cmd *cobra.Command, args []string) error {
-				s, err := g.open(cmd, true)
+				s, err := g.openWith(cmd, true, false)
 				if err != nil {
 					return err
 				}
@@ -74,7 +74,7 @@ func newStateCmd(g *globals) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				s, err := g.open(cmd, true)
+				s, err := g.openWith(cmd, true, false)
 				if err != nil {
 					return err
 				}
@@ -98,7 +98,7 @@ func newStateCmd(g *globals) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				s, err := g.open(cmd, true)
+				s, err := g.openWith(cmd, true, false)
 				if err != nil {
 					return err
 				}
@@ -138,7 +138,7 @@ func newStateCmd(g *globals) *cobra.Command {
 				if from.Module != to.Module {
 					return fmt.Errorf("cannot move %s to another module (%s)", from, to.Module)
 				}
-				s, err := g.open(cmd, true)
+				s, err := g.openWith(cmd, true, false)
 				if err != nil {
 					return err
 				}
@@ -166,7 +166,7 @@ func newStateCmd(g *globals) *cobra.Command {
 					return err
 				}
 				g.f.NoDeps = true
-				s, err := g.open(cmd, true, a.String())
+				s, err := g.openWith(cmd, true, false, a.String())
 				if err != nil {
 					return err
 				}
@@ -211,7 +211,7 @@ func stateCrypt(g *globals, mode, short, done string) *cobra.Command {
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := g.open(cmd, true)
+			s, err := g.openWith(cmd, true, false)
 			if err != nil {
 				return err
 			}

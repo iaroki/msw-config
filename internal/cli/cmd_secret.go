@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -248,8 +250,20 @@ func newSecretCmd(g *globals) *cobra.Command {
 				return err
 			}
 			w := cmd.OutOrStdout()
+			var refs []string
+			for _, name := range slices.Sorted(maps.Keys(s.Spec.Secrets)) {
+				if sec := s.Spec.Secrets[name]; sec.IsRef() {
+					refs = append(refs, fmt.Sprintf("  secrets.%s (%s: %s)", name, sec.Backend(), sec.Path()))
+				}
+			}
+			if len(refs) > 0 {
+				fmt.Fprintln(w, "Password store references:")
+				fmt.Fprintln(w, strings.Join(refs, "\n"))
+			}
 			if len(files) == 0 {
-				fmt.Fprintln(w, "No SOPS files in the spec closure.")
+				if len(refs) == 0 {
+					fmt.Fprintln(w, "No SOPS files in the spec closure.")
+				}
 				return nil
 			}
 			for _, f := range files {
@@ -666,6 +680,9 @@ func plaintextSecrets(show string, data []byte) []string {
 	for _, e := range sec.Entries {
 		v := e.Value
 		if v.IsNull() || (v.IsScalar() && (v.Value == "" || strings.HasPrefix(v.Value, "ENC["))) {
+			continue
+		}
+		if v.IsMap() && (v.Get("pass") != nil || v.Get("passage") != nil) {
 			continue
 		}
 		out = append(out, fmt.Sprintf("%s: secrets.%s is plaintext; encrypt it with \"msw secret encrypt\"", show, e.Key))

@@ -16,6 +16,9 @@ var privilegedModules = map[string]bool{
 	"packages.system": true, "users": true, "services": true, "packages.flatpak": true, "packages.flatpak.remote": true,
 }
 
+// scopedModules run privileged only for resources whose scope attribute is system.
+var scopedModules = map[string]bool{"edits": true, "downloads": true, "scripts": true}
+
 func needsPrivilege(c *resource.Change) bool {
 	if c.StateOnly {
 		return false
@@ -33,6 +36,8 @@ func needsPrivilege(c *resource.Change) bool {
 		return strings.HasPrefix(c.Addr.ID, "/")
 	case privilegedModules[c.Addr.Module]:
 		return scope != "user"
+	case scopedModules[c.Addr.Module]:
+		return scope == "system"
 	}
 	return false
 }
@@ -47,9 +52,9 @@ func (s *Session) AcquirePrivilege(ctx context.Context, p *engine.Plan, only map
 	return func() {}, nil
 }
 
-// AcquireFor asks for sudo when any of the named modules runs privileged commands.
-func (s *Session) AcquireFor(ctx context.Context, modules []string) (release func(), err error) {
-	if slices.ContainsFunc(modules, func(m string) bool { return privilegedModules[m] }) {
+// AcquireFor asks for sudo when force is set or any of the named modules runs privileged commands.
+func (s *Session) AcquireFor(ctx context.Context, modules []string, force bool) (release func(), err error) {
+	if force || slices.ContainsFunc(modules, func(m string) bool { return privilegedModules[m] }) {
 		return s.acquire(ctx)
 	}
 	return func() {}, nil
